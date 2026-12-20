@@ -25,6 +25,11 @@ ALTER TABLE sample ADD COLUMN sample_rate INTEGER;
 r#"
 CREATE TABLE favorite (sample_id INTEGER PRIMARY KEY REFERENCES sample(id));
 CREATE TABLE kit_entry (id INTEGER PRIMARY KEY, sample_id INTEGER NOT NULL REFERENCES sample(id));
+"#,
+// Änderungserkennung: unveränderte Dateien werden beim Rescan nicht neu gelesen.
+r#"
+ALTER TABLE sample ADD COLUMN size INTEGER;
+ALTER TABLE sample ADD COLUMN mtime INTEGER;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

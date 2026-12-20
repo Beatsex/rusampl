@@ -54,8 +54,12 @@ pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()>
     let root_cow = root.to_string_lossy();
     let root_s = trim_sep(&root_cow).to_string();
     let sep = MAIN_SEPARATOR.to_string();
-    let under = "substr(path, 1, length(?1) + 1) = ?1 || ?2";
+    // Samples, die auch unter einem weiter registrierten (Kind-)Ordner liegen, bleiben unberührt.
+    let under = "substr(sample.path, 1, length(?1) + 1) = ?1 || ?2 AND NOT EXISTS (SELECT 1 FROM library_folder f
+        WHERE substr(sample.path, 1, length(rtrim(f.path, '\\/')) + 1) = rtrim(f.path, '\\/') || ?2)";
     let tx = conn.transaction()?;
+    // Zuerst abmelden, damit die Prüfung oben nur die verbleibenden Ordner sieht.
+    tx.execute("DELETE FROM library_folder WHERE rtrim(path, '\\/') = ?1", [&root_s])?;
     tx.execute(
         &format!(
             "DELETE FROM sample_fts WHERE rowid IN (SELECT id FROM sample WHERE {under}
@@ -74,7 +78,6 @@ pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()>
         &format!("UPDATE sample SET missing = 1 WHERE {under}"),
         params![root_s, sep],
     )?;
-    tx.execute("DELETE FROM library_folder WHERE rtrim(path, '\\/') = ?1", [&root_s])?;
     tx.commit()
 }
 
@@ -89,8 +92,9 @@ pub fn watch(
     let mut debouncer = new_debouncer(Duration::from_millis(500), move |res: notify_debouncer_mini::DebounceEventResult| {
         let Ok(events) = res else { return };
         let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-        if apply_changes(&mut conn, &paths).is_ok() {
-            on_change();
+        match apply_changes(&mut conn, &paths) {
+            Ok(()) => on_change(),
+            Err(e) => eprintln!("rusampl: Watcher-Fehler, Stapel verworfen: {e}"),
         }
     })?;
     for r in roots {
@@ -209,6 +213,43 @@ mod tests {
         let p: String = conn.query_row("SELECT path FROM sample WHERE id = ?1", [id_b], |r| r.get(0)).unwrap();
         assert_eq!(p, new.join("b.wav").to_string_lossy());
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample WHERE missing = 1"), 0);
+    }
+
+    #[test]
+    fn remove_parent_folder_keeps_samples_of_registered_child() {
+        let dir = temp_dir();
+        let child = dir.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        write_wav(&dir.path().join("top.wav"), 44100, 4410);
+        write_wav(&child.join("kid.wav"), 44100, 8820);
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        scan_folder(&mut conn, &child).unwrap();
+
+        remove_folder(&mut conn, dir.path()).unwrap();
+
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample WHERE missing = 1"), 0);
+    }
+
+    #[test]
+    fn rescan_marks_offline_deleted_missing_and_skips_unchanged() {
+        let dir = temp_dir();
+        let a = dir.path().join("a.wav");
+        write_wav(&a, 44100, 4410);
+        write_wav(&dir.path().join("b.wav"), 44100, 8820);
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        // Unveränderte Datei wird nicht erneut gelesen: ein manipulierter Hash bleibt stehen.
+        conn.execute("UPDATE sample SET hash = 'x' WHERE path LIKE '%b.wav'", []).unwrap();
+
+        std::fs::remove_file(&a).unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample WHERE missing = 1 AND path LIKE '%a.wav'"), 1);
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample WHERE hash = 'x'"), 1);
+        let hits = crate::scan::search(&conn, "a").unwrap();
+        assert!(hits.iter().any(|(p, missing)| p.ends_with("a.wav") && *missing));
     }
 
     #[test]

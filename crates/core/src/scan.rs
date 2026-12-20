@@ -20,6 +20,21 @@ pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanR
     )?;
     let mut report = ScanReport::default();
     index_tree(conn, root, &mut report)?;
+    // Dateien, die bei geschlossener App verschwunden sind, gelten als fehlend.
+    let root_s = root.to_string_lossy();
+    let root_s = root_s.trim_end_matches(['/', '\\']);
+    let gone: Vec<i64> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, path FROM sample WHERE missing = 0 AND substr(path, 1, length(?1) + 1) = ?1 || ?2",
+        )?;
+        let rows = stmt.query_map(params![root_s, std::path::MAIN_SEPARATOR.to_string()], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.filter_map(|r| r.ok()).filter(|(_, p)| !Path::new(p).exists()).map(|(id, _)| id).collect()
+    };
+    for id in gone {
+        conn.execute("UPDATE sample SET missing = 1 WHERE id = ?1", [id])?;
+    }
     Ok(report)
 }
 
@@ -53,6 +68,22 @@ pub(crate) fn is_audio(path: &Path) -> bool {
 
 /// `Ok(false)`: Datei defekt, nichts indexiert. `Err`: Datenbankfehler.
 pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result<bool> {
+    let Ok(meta) = std::fs::metadata(path) else { return Ok(false) };
+    let size = meta.len() as i64;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    // Unverändert (gleiche Größe und Änderungszeit): weder Tags lesen noch hashen.
+    let unchanged: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sample WHERE path = ?1 AND size = ?2 AND mtime = ?3 AND missing = 0)",
+        params![path.to_string_lossy(), size, mtime],
+        |r| r.get(0),
+    )?;
+    if unchanged {
+        return Ok(true);
+    }
     let Ok(tagged) = lofty::read_from_path(path) else { return Ok(false) };
     let props = tagged.properties();
     let duration_ms = props.duration().as_millis() as i64;
@@ -90,10 +121,10 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
         }
     }
     let id: i64 = tx.query_row(
-        "INSERT INTO sample(path, hash, duration_ms, sample_rate) VALUES (?1, ?4, ?2, ?3)
-         ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, missing = 0
+        "INSERT INTO sample(path, hash, duration_ms, sample_rate, size, mtime) VALUES (?1, ?4, ?2, ?3, ?5, ?6)
+         ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, size = ?5, mtime = ?6, missing = 0
          RETURNING id",
-        params![path_s, duration_ms, sample_rate, hash],
+        params![path_s, duration_ms, sample_rate, hash, size, mtime],
         |r| r.get(0),
     )?;
     tx.execute("DELETE FROM sample_fts WHERE rowid = ?1", [id])?;
@@ -123,8 +154,8 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
     }
 }
 
-/// Volltextsuche über Name, Pfad und Tags; liefert Pfade.
-pub fn search(conn: &Connection, query: &str) -> rusqlite::Result<Vec<String>> {
+/// Volltextsuche über Name, Pfad und Tags; liefert (Pfad, fehlend).
+pub fn search(conn: &Connection, query: &str) -> rusqlite::Result<Vec<(String, bool)>> {
     // Jedes Wort als Präfix-Phrase quoten, damit Sonderzeichen keine FTS-Syntax auslösen.
     let q = query
         .split_whitespace()
@@ -135,10 +166,10 @@ pub fn search(conn: &Connection, query: &str) -> rusqlite::Result<Vec<String>> {
         return Ok(vec![]);
     }
     let mut stmt = conn.prepare(
-        "SELECT s.path FROM sample_fts f JOIN sample s ON s.id = f.rowid
+        "SELECT s.path, s.missing FROM sample_fts f JOIN sample s ON s.id = f.rowid
          WHERE sample_fts MATCH ?1 ORDER BY s.path",
     )?;
-    let rows = stmt.query_map([q], |r| r.get(0))?;
+    let rows = stmt.query_map([q], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
 
