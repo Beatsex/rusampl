@@ -15,7 +15,11 @@
   /* Liquid Glass nur für die Funktionsebene (Kopfzeile, Navigation, Buttons); Inhalte bleiben solid. */
   body { background: radial-gradient(900px 500px at 15% -10%, rgba(96,205,255,.22), transparent 60%), radial-gradient(800px 500px at 100% 110%, rgba(255,179,71,.14), transparent 60%), var(--bg); }
   /* Zahlen aus rustyfiles (rf-glass Look::regular, dunkel): Frost 10,35 px, Sättigung 2,25, Tönung rgb(20,20,24) 0,10, Dimmung 0,8, Rand-Licht von links oben. */
-  header, nav { background: rgba(20,20,24,.10); backdrop-filter: blur(10.35px) saturate(2.25) brightness(.8); -webkit-backdrop-filter: blur(10.35px) saturate(2.25) brightness(.8); box-shadow: inset 1.5px 1.5px 1px -1px rgba(255,255,255,.25), inset -1.5px -1.5px 1px -1px rgba(0,0,0,.2), 0 1.5px 8px rgba(0,0,0,.22); }
+  /* Regler 0..100 wie in rustyfiles (LookParams); applyGlass() setzt die Variablen. Brechung wirkt hier nur auf das Rand-Licht. */
+  :root { --g-blur: 10.35px; --g-sat: 2.25; --g-lum: .8; --g-tint: .10; --g-rim: .25; }
+  header, nav { background: rgba(20,20,24,var(--g-tint)); backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)) brightness(var(--g-lum)); -webkit-backdrop-filter: blur(var(--g-blur)) saturate(var(--g-sat)) brightness(var(--g-lum)); box-shadow: inset 1.5px 1.5px 1px -1px rgba(255,255,255,var(--g-rim)), inset -1.5px -1.5px 1px -1px rgba(0,0,0,.2), 0 1.5px 8px rgba(0,0,0,.22); }
+  .glassrow { display: grid; grid-template-columns: 5.5em 1fr; gap: 6px; align-items: center; padding: 2px 8px; font-size: 12px; color: var(--mute); }
+  .glassrow input { padding: 0; min-width: 0; }
   /* "Linse" (LensLook::regular): die Auswahl ist ein klares Stück Glas: Frost 4, heller 1,08, Tönung weiß 0,10. */
   #list li.sel, .pad .hit { background: rgba(255,255,255,.10); backdrop-filter: blur(4px) brightness(1.08); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.2), 0 1.5px 8px rgba(0,0,0,.22); }
   header { margin: 8px 8px 0; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); }
@@ -81,6 +85,9 @@
     <button id="kitbtn">▦ Kits</button>
     <h4>Vorhören</h4>
     <label><input id="auto" type="checkbox" checked> Auto-Play</label>
+    <h4>Glas</h4>
+    <div id="glass"></div>
+    <button id="glassreset">Standard</button>
   </nav>
   <main>
     <div id="cols"><span></span><span>Name</span><span>Tags</span><span>BPM, Tonart</span><span>Dauer</span></div>
@@ -316,6 +323,34 @@ addEventListener('keydown', (e) => {
   }
 });
 
+
+// ---- Glas-Einstellungen (Zahlen und Kurven aus rustyfiles, rf-glass LookParams / Look::regular, dunkel) ----
+const GLASS_DEF = { frost: 52, tint: 50, refraction: 67, saturation: 62 };
+const GLASS_NAMES = { frost: 'Frost', tint: 'Tönung', refraction: 'Brechung', saturation: 'Sättigung' };
+// Wert, der bei `at` genau `def` ist, bei 0 `lo`, bei 100 `hi`; dazwischen Geraden.
+const piece = (v, at, lo, def, hi) => (v <= at ? def + (def - lo) * (v / at - 1) : def + (hi - def) * ((v - at) / (100 - at)));
+let glass = { ...GLASS_DEF, ...JSON.parse(localStorage.glass || '{}') };
+function applyGlass() {
+  const d = GLASS_DEF, s = document.documentElement.style;
+  s.setProperty('--g-blur', piece(glass.frost, d.frost, 0, 10.351, 20) + 'px');
+  s.setProperty('--g-tint', piece(glass.tint, d.tint, 0, 0.10, 0.20));
+  s.setProperty('--g-lum', piece(glass.tint, d.tint, 1.0, 0.80, 0.60));
+  s.setProperty('--g-sat', piece(glass.saturation, d.saturation, 1, 2.252, 3));
+  s.setProperty('--g-rim', 0.25 * piece(glass.refraction, d.refraction, 0, 1.6, 2.4) / 1.6);
+  localStorage.glass = JSON.stringify(glass);
+}
+function drawGlass() {
+  $('glass').replaceChildren(...Object.keys(GLASS_DEF).map((k) => {
+    const row = document.createElement('label'); row.className = 'glassrow';
+    const r = document.createElement('input');
+    r.type = 'range'; r.min = 0; r.max = 100; r.value = glass[k];
+    r.oninput = () => { glass[k] = +r.value; applyGlass(); };
+    row.append(GLASS_NAMES[k], r);
+    return row;
+  }));
+}
+$('glassreset').onclick = () => { glass = { ...GLASS_DEF }; applyGlass(); drawGlass(); };
+applyGlass(); drawGlass();
 
 // ---- Kits ----
 const PAD_KEYS = '1234567890qwertyuiop';
