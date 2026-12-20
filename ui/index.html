@@ -11,7 +11,7 @@
   #list li { padding: 4px 12px; cursor: pointer; display: flex; justify-content: space-between; }
   #list li.sel { background: #3a5fcd; color: #fff; }
   #list li.missing { opacity: .5; text-decoration: line-through; }
-  #list .fav { cursor: pointer; margin-right: 8px; opacity: .35; }
+  #list .fav { cursor: pointer; margin-right: 8px; opacity: .35; background: none; border: 0; color: inherit; font: inherit; padding: 0; }
   #list .fav.on { opacity: 1; color: #ffb347; }
   #list .chips { opacity: .8; font-size: 12px; margin-left: auto; padding-right: 12px; }
   #tags { padding: 6px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 28px; }
@@ -55,9 +55,11 @@ async function refresh(keep = false) {
     li.title = path;
     if (missing) li.className = 'missing';
     li.dataset.i = i;
-    const star = document.createElement('span');
+    const star = document.createElement('button');
     star.className = 'fav' + (fav ? ' on' : '');
     star.textContent = fav ? '★' : '☆';
+    star.title = fav ? 'Favorit entfernen' : 'Als Favorit markieren';
+    star.setAttribute('aria-pressed', !!fav);
     const label = document.createElement('span');
     label.textContent = name(path);
     const chips = document.createElement('span');
@@ -92,7 +94,7 @@ function drawTags() {
     const x = document.createElement('button');
     x.textContent = '×';
     x.title = 'Tag entfernen';
-    x.onclick = async () => { await invoke('remove_tag', { path, tag: t }); refresh(true); };
+    x.onclick = () => mutate('remove_tag', { path, tag: t });
     c.append(t + ' ', x);
     items.push(c);
   }
@@ -102,8 +104,7 @@ function drawTags() {
   inp.addEventListener('keydown', async (e) => {
     e.stopPropagation(); // Pfeiltasten/Enter/Escape gehören dem Textfeld, nicht der Liste
     if (e.key === 'Enter' && inp.value.trim()) {
-      await invoke('add_tag', { path, tag: inp.value });
-      await refresh(true);
+      await mutate('add_tag', { path, tag: inp.value });
       $('newtag')?.focus();
     }
   });
@@ -111,10 +112,13 @@ function drawTags() {
   box.replaceChildren(...items);
 }
 
-async function toggleFav(i) {
-  await invoke('set_favorite', { path: rows[i][0], on: !rows[i][3] });
-  refresh(true);
+// Fehler (z. B. Sample inzwischen entfernt) werden geschluckt; die neu geladene Liste zeigt den echten Stand.
+async function mutate(cmd, args) {
+  await invoke(cmd, args).catch(() => {});
+  await refresh(true);
 }
+
+const toggleFav = (i) => mutate('set_favorite', { path: rows[i][0], on: !rows[i][3] });
 
 async function select(i, play) {
   if (i < 0 || i >= rows.length) return;

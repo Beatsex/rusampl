@@ -19,8 +19,7 @@ pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanR
         [root.to_string_lossy()],
     )?;
     let mut report = ScanReport::default();
-    index_tree(conn, root, &mut report)?;
-    // Dateien, die bei geschlossener App verschwunden sind, gelten als fehlend.
+    // Zuerst verschwundene Dateien als fehlend markieren, damit index_tree umbenannte Dateien wiedererkennt (ADR-0001).
     let root_s = root.to_string_lossy();
     let root_s = root_s.trim_end_matches(['/', '\\']);
     let gone: Vec<i64> = {
@@ -35,6 +34,7 @@ pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanR
     for id in gone {
         conn.execute("UPDATE sample SET missing = 1 WHERE id = ?1", [id])?;
     }
+    index_tree(conn, root, &mut report)?;
     Ok(report)
 }
 

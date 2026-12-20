@@ -15,10 +15,10 @@ pub fn set_favorite(conn: &Connection, path: &str, on: bool) -> rusqlite::Result
     Ok(())
 }
 
-/// Leere Tags werden ignoriert; Groß/Kleinschreibung zählt nicht.
+/// Leere Tags und Tags mit Steuerzeichen werden ignoriert; Groß/Kleinschreibung zählt nicht.
 pub fn add_tag(conn: &Connection, path: &str, tag: &str) -> rusqlite::Result<()> {
     let tag = tag.trim();
-    if tag.is_empty() {
+    if tag.is_empty() || tag.chars().any(char::is_control) {
         return Ok(());
     }
     conn.execute("INSERT OR IGNORE INTO tag(sample_id, name) VALUES (?1, ?2)", params![sample_id(conn, path)?, tag])?;
@@ -60,6 +60,7 @@ mod tests {
         add_tag(&conn, &kick, " Punchy ").unwrap();
         add_tag(&conn, &kick, "punchy").unwrap(); // Duplikat ohne Groß/Klein
         add_tag(&conn, &kick, "  ").unwrap();
+        add_tag(&conn, &kick, "a\u{1f}b").unwrap(); // Steuerzeichen werden abgelehnt
         add_tag(&conn, &snare, "dark").unwrap();
 
         let all = list(&conn, "", false, "").unwrap();
@@ -93,12 +94,11 @@ mod tests {
     }
 
     #[test]
-    fn tags_survive_missing_and_relink() {
+    fn tags_follow_offline_rename() {
         let (dir, mut conn, kick, _) = setup();
         add_tag(&conn, &kick, "keep").unwrap();
         let moved = dir.path().join("kick2.wav");
         std::fs::rename(&kick, &moved).unwrap();
-        conn.execute("UPDATE sample SET missing = 1 WHERE path = ?1", [&kick]).unwrap();
         scan_folder(&mut conn, dir.path()).unwrap();
         let hit = list(&conn, "", false, "keep").unwrap();
         assert_eq!(hit.len(), 1);
