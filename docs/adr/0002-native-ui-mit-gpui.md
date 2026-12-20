@@ -1,0 +1,3 @@
+# Native Oberfläche mit GPUI statt Tauri-Webview
+
+rusampl bekommt eine native Oberfläche mit dem offiziellen GPUI in einem eigenen Crate `crates/app`; Ziel ist die Bediengeschwindigkeit von rustyfiles (virtuelle Liste, Streaming mit Generationszähler, Abbruch veralteter Arbeit, nie blockierender UI-Thread). `crates/core` bleibt unverändert, die Tauri-App bleibt lauffähig, bis die GPUI-App alles kann, und wird dann gelöscht. Verworfen wurden: die Webview optimieren (bleibt spürbar langsamer), egui/iced (keine Vorlage mit denselben Mustern), der rf-gpui-Fork von rustyfiles (auf einen Commit festgenagelt) und rustyfiles selbst zu forken (210k Zeilen Dateimanager-Code). Zielplattformen sind Windows und macOS.
