@@ -48,7 +48,7 @@ pub fn apply_changes(conn: &mut Connection, paths: &[PathBuf]) -> rusqlite::Resu
     Ok(())
 }
 
-/// Entfernt einen Ordner aus der Library. Samples in Kits oder Favoriten bleiben (fehlend),
+/// Entfernt einen Ordner aus der Library. Samples in Kits, Favoriten oder mit eigenen Tags bleiben (fehlend),
 /// alle anderen werden gelöscht; Dateien auf der Platte werden nicht angefasst.
 pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()> {
     let root_cow = root.to_string_lossy();
@@ -63,14 +63,14 @@ pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()>
     tx.execute(
         &format!(
             "DELETE FROM sample_fts WHERE rowid IN (SELECT id FROM sample WHERE {under}
-               AND id NOT IN (SELECT sample_id FROM favorite UNION SELECT sample_id FROM kit_entry))"
+               AND id NOT IN (SELECT sample_id FROM favorite UNION SELECT sample_id FROM tag UNION SELECT sample_id FROM kit_entry))"
         ),
         params![root_s, sep],
     )?;
     tx.execute(
         &format!(
             "DELETE FROM sample WHERE {under}
-               AND id NOT IN (SELECT sample_id FROM favorite UNION SELECT sample_id FROM kit_entry)"
+               AND id NOT IN (SELECT sample_id FROM favorite UNION SELECT sample_id FROM tag UNION SELECT sample_id FROM kit_entry)"
         ),
         params![root_s, sep],
     )?;

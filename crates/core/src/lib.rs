@@ -1,5 +1,6 @@
 pub mod db;
 pub mod engine;
+pub mod mark;
 pub mod scan;
 pub mod watch;
 #[cfg(any(test, feature = "testutil"))]

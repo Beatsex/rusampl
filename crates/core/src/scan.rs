@@ -160,6 +160,11 @@ pub struct Entry {
     pub path: String,
     pub missing: bool,
     pub duration_ms: Option<i64>,
+    pub favorite: bool,
+    /// Eigene Tags (nur in SQLite).
+    pub tags: Vec<String>,
+    /// Tags aus der Datei, nur gelesen.
+    pub file_tags: String,
 }
 
 /// Jedes Wort als Präfix-Phrase quoten, damit Sonderzeichen keine FTS-Syntax auslösen.
@@ -172,19 +177,29 @@ fn fts_query(query: &str) -> String {
 }
 
 /// Library-Liste nach Pfad sortiert; leere Suche liefert alle Samples, sonst die Treffer.
-pub fn list(conn: &Connection, query: &str) -> rusqlite::Result<Vec<Entry>> {
-    let q = fts_query(query);
-    let row = |r: &rusqlite::Row| Ok(Entry { path: r.get(0)?, missing: r.get(1)?, duration_ms: r.get(2)? });
-    if q.is_empty() {
-        let mut stmt = conn.prepare("SELECT path, missing, duration_ms FROM sample ORDER BY path")?;
-        let rows = stmt.query_map([], row)?;
-        return rows.collect();
-    }
+/// `favorites_only` und ein nicht leerer `tag` (eigener Tag, ohne Groß/Kleinschreibung) filtern zusätzlich.
+pub fn list(conn: &Connection, query: &str, favorites_only: bool, tag: &str) -> rusqlite::Result<Vec<Entry>> {
     let mut stmt = conn.prepare(
-        "SELECT s.path, s.missing, s.duration_ms FROM sample_fts f JOIN sample s ON s.id = f.rowid
-         WHERE sample_fts MATCH ?1 ORDER BY s.path",
+        "SELECT s.path, s.missing, s.duration_ms,
+                EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id),
+                (SELECT group_concat(name, char(31)) FROM (SELECT name FROM tag WHERE sample_id = s.id ORDER BY name)),
+                COALESCE((SELECT tags FROM sample_fts WHERE rowid = s.id), '')
+         FROM sample s WHERE (?1 = '' OR s.id IN (SELECT rowid FROM sample_fts WHERE sample_fts MATCH ?1))
+           AND (?2 = 0 OR EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id))
+           AND (?3 = '' OR EXISTS(SELECT 1 FROM tag WHERE sample_id = s.id AND name = ?3))
+         ORDER BY s.path",
     )?;
-    let rows = stmt.query_map([q], row)?;
+    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim()], |r| {
+        let tags: Option<String> = r.get(4)?;
+        Ok(Entry {
+            path: r.get(0)?,
+            missing: r.get(1)?,
+            duration_ms: r.get(2)?,
+            favorite: r.get(3)?,
+            tags: tags.map(|t| t.split('\u{1f}').map(String::from).collect()).unwrap_or_default(),
+            file_tags: r.get(5)?,
+        })
+    })?;
     rows.collect()
 }
 
@@ -251,13 +266,13 @@ mod tests {
         write_wav(&dir.path().join("snare.wav"), 44100, 44100);
         let mut conn = db::open_in_memory().unwrap();
         scan_folder(&mut conn, dir.path()).unwrap();
-        let all = list(&conn, "  ").unwrap();
+        let all = list(&conn, "  ", false, "").unwrap();
         assert_eq!(all.len(), 2);
         assert!(all[0].path.ends_with("kick.wav") && all[0].duration_ms == Some(100));
-        let hit = list(&conn, "snar").unwrap();
+        let hit = list(&conn, "snar", false, "").unwrap();
         assert_eq!(hit.len(), 1);
         assert_eq!(hit[0].duration_ms, Some(1000));
-        assert!(list(&conn, "nope").unwrap().is_empty());
+        assert!(list(&conn, "nope", false, "").unwrap().is_empty());
     }
 
     #[test]

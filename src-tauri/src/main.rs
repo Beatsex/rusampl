@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rusampl_core::{engine::{Player, Trim}, scan};
+use rusampl_core::{engine::{Player, Trim}, mark, scan};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -9,12 +9,32 @@ type Db = Mutex<rusqlite::Connection>;
 
 const PEAK_BUCKETS: usize = 1000;
 
-/// Library-Liste oder Suchtreffer als (Pfad, fehlend, Dauer in ms).
+/// Zeile der Library-Liste: (Pfad, fehlend, Dauer in ms, Favorit, eigene Tags, Datei-Tags).
+type Row = (String, bool, Option<i64>, bool, Vec<String>, String);
+
 #[tauri::command]
-fn list(db: State<Db>, query: String) -> Result<Vec<(String, bool, Option<i64>)>, String> {
+fn list(db: State<Db>, query: String, favorites_only: bool, tag: String) -> Result<Vec<Row>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
-    let rows = scan::list(&conn, &query).map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().map(|e| (e.path, e.missing, e.duration_ms)).collect())
+    let rows = scan::list(&conn, &query, favorites_only, &tag).map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(|e| (e.path, e.missing, e.duration_ms, e.favorite, e.tags, e.file_tags)).collect())
+}
+
+#[tauri::command]
+fn set_favorite(db: State<Db>, path: String, on: bool) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    mark::set_favorite(&conn, &path, on).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_tag(db: State<Db>, path: String, tag: String) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    mark::add_tag(&conn, &path, &tag).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_tag(db: State<Db>, path: String, tag: String) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    mark::remove_tag(&conn, &path, &tag).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -40,7 +60,7 @@ fn position(player: State<Player>) -> Option<u64> {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list, peaks, play, stop, position])
+        .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, peaks, play, stop, position])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

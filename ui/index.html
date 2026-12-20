@@ -11,16 +11,26 @@
   #list li { padding: 4px 12px; cursor: pointer; display: flex; justify-content: space-between; }
   #list li.sel { background: #3a5fcd; color: #fff; }
   #list li.missing { opacity: .5; text-decoration: line-through; }
+  #list .fav { cursor: pointer; margin-right: 8px; opacity: .35; }
+  #list .fav.on { opacity: 1; color: #ffb347; }
+  #list .chips { opacity: .8; font-size: 12px; margin-left: auto; padding-right: 12px; }
+  #tags { padding: 6px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 28px; }
+  #tags .chip { background: #2a2a33; border-radius: 10px; padding: 2px 8px; }
+  #tags .chip button { background: none; border: 0; color: inherit; cursor: pointer; }
+  #tags .file { font-style: italic; opacity: .7; }
   #wave { width: 100%; height: 120px; background: #111; display: block; cursor: ew-resize; }
 </style>
 </head>
 <body>
 <header>
   <input id="q" type="search" placeholder="Suchen (Name, Pfad, Tags)" autofocus>
+  <label><input id="favonly" type="checkbox"> Favoriten</label>
+  <input id="tagq" type="search" placeholder="Tag-Filter" size="10">
   <label><input id="auto" type="checkbox" checked> Auto-Play</label>
   <label>Gain <input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></label>
 </header>
 <ul id="list"></ul>
+<div id="tags"></div>
 <canvas id="wave"></canvas>
 <script>
 const { invoke } = window.__TAURI__.core;
@@ -33,22 +43,77 @@ const playSel = () => invoke('play', { path: rows[sel][0], start: trim.start, en
 
 const name = (p) => p.split(/[\\/]/).pop();
 
-async function refresh() {
+// keep: nach Favorit/Tag-Änderung bleiben Auswahl, Wellenform und Trim erhalten.
+async function refresh(keep = false) {
   const token0 = ++token;
-  const r = await invoke('list', { query: $('q').value });
+  const keptPath = keep && sel >= 0 ? rows[sel][0] : null;
+  const r = await invoke('list', { query: $('q').value, favoritesOnly: $('favonly').checked, tag: $('tagq').value });
   if (token0 !== token) return;
   rows = r;
-  $('list').replaceChildren(...rows.map(([path, missing, ms], i) => {
+  $('list').replaceChildren(...rows.map(([path, missing, ms, fav, tags], i) => {
     const li = document.createElement('li');
     li.title = path;
     if (missing) li.className = 'missing';
     li.dataset.i = i;
-    li.append(name(path), (ms ?? 0) / 1000 + ' s');
+    const star = document.createElement('span');
+    star.className = 'fav' + (fav ? ' on' : '');
+    star.textContent = fav ? '★' : '☆';
+    const label = document.createElement('span');
+    label.textContent = name(path);
+    const chips = document.createElement('span');
+    chips.className = 'chips';
+    chips.textContent = tags.join(' · ');
+    const dur = document.createElement('span');
+    dur.textContent = (ms ?? 0) / 1000 + ' s';
+    li.append(star, label, chips, dur);
     return li;
   }));
-  sel = -1;
-  peaks = [];
-  draw(null);
+  sel = keptPath === null ? -1 : rows.findIndex((x) => x[0] === keptPath);
+  if (sel >= 0) $('list').children[sel].classList.add('sel');
+  else { peaks = []; draw(null); }
+  drawTags();
+}
+
+// Datei-Tags (nur gelesen) und eigene Tags (editierbar) getrennt anzeigen.
+function drawTags() {
+  const box = $('tags');
+  if (sel < 0) return box.replaceChildren();
+  const [path, , , , tags, fileTags] = rows[sel];
+  const items = [];
+  if (fileTags) {
+    const f = document.createElement('span');
+    f.className = 'file';
+    f.textContent = 'Datei: ' + fileTags;
+    items.push(f);
+  }
+  for (const t of tags) {
+    const c = document.createElement('span');
+    c.className = 'chip';
+    const x = document.createElement('button');
+    x.textContent = '×';
+    x.title = 'Tag entfernen';
+    x.onclick = async () => { await invoke('remove_tag', { path, tag: t }); refresh(true); };
+    c.append(t + ' ', x);
+    items.push(c);
+  }
+  const inp = document.createElement('input');
+  inp.id = 'newtag';
+  inp.placeholder = 'Neuer Tag ⏎';
+  inp.addEventListener('keydown', async (e) => {
+    e.stopPropagation(); // Pfeiltasten/Enter/Escape gehören dem Textfeld, nicht der Liste
+    if (e.key === 'Enter' && inp.value.trim()) {
+      await invoke('add_tag', { path, tag: inp.value });
+      await refresh(true);
+      $('newtag')?.focus();
+    }
+  });
+  items.push(inp);
+  box.replaceChildren(...items);
+}
+
+async function toggleFav(i) {
+  await invoke('set_favorite', { path: rows[i][0], on: !rows[i][3] });
+  refresh(true);
 }
 
 async function select(i, play) {
@@ -56,6 +121,7 @@ async function select(i, play) {
   sel = i;
   const [path, missing, ms] = rows[i];
   [...$('list').children].forEach((li, j) => li.classList.toggle('sel', j === i));
+  drawTags();
   $('list').children[i].scrollIntoView({ block: 'nearest' });
   durMs = ms ?? 0;
   const mine = token;
@@ -123,10 +189,14 @@ async function tick() {
   requestAnimationFrame(tick);
 }
 
-$('q').addEventListener('input', refresh);
+$('q').addEventListener('input', () => refresh());
+$('tagq').addEventListener('input', () => refresh());
+$('favonly').addEventListener('change', () => refresh());
 $('list').addEventListener('click', (e) => {
   const li = e.target.closest('li');
-  if (li) select(+li.dataset.i, $('auto').checked);
+  if (!li) return;
+  if (e.target.classList.contains('fav')) toggleFav(+li.dataset.i);
+  else select(+li.dataset.i, $('auto').checked);
 });
 addEventListener('keydown', (e) => {
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

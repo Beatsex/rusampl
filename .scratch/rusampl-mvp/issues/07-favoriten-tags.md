@@ -4,9 +4,9 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Favorit und Tag setzen und entfernen
-- [ ] Filter nach Favorit und Tag
-- [ ] Tags aus der Datei und eigene Tags sind getrennt sichtbar
-- [ ] Es wird nie in die Datei geschrieben
+- [x] Favorit und Tag setzen und entfernen
+- [x] Filter nach Favorit und Tag
+- [x] Tags aus der Datei und eigene Tags sind getrennt sichtbar
+- [x] Es wird nie in die Datei geschrieben

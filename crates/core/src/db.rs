@@ -30,6 +30,14 @@ CREATE TABLE kit_entry (id INTEGER PRIMARY KEY, sample_id INTEGER NOT NULL REFER
 r#"
 ALTER TABLE sample ADD COLUMN size INTEGER;
 ALTER TABLE sample ADD COLUMN mtime INTEGER;
+"#,
+// Eigene Tags (07); getrennt von den Datei-Tags in sample_fts.tags.
+r#"
+CREATE TABLE tag (
+    sample_id INTEGER NOT NULL REFERENCES sample(id),
+    name      TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (sample_id, name)
+);
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
