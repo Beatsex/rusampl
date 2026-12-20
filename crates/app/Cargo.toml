@@ -1,0 +1,13 @@
+[package]
+name = "rusampl-app"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "rusampl-app"
+path = "src/main.rs"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+rusampl-core = { path = "../core" }
