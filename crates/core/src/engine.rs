@@ -108,6 +108,12 @@ impl Engine {
 
 /// Dekodiert `path` per symphonia zu interleaved Stereo bei `rate` (läuft nie im Callback).
 pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
+    let (stereo, src_rate) = decode(path)?;
+    Ok(resample(&stereo, src_rate, rate))
+}
+
+/// Dekodiert `path` zu interleaved Stereo in der Samplerate der Datei (für den Export).
+pub fn decode(path: &Path) -> Result<(Vec<f32>, u32), String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
     use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
@@ -135,7 +141,7 @@ pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
         .map_err(|e| err(&e))?;
     let track_id = track.id;
 
-    let (mut stereo, mut src_rate) = (Vec::new(), rate);
+    let (mut stereo, mut src_rate) = (Vec::new(), 0);
     let mut buf: Vec<f32> = Vec::new();
     while let Some(packet) = format.next_packet().map_err(|e| err(&e))? {
         if packet.track_id != track_id {
@@ -157,7 +163,7 @@ pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
             Err(e) => return Err(err(&e)),
         }
     }
-    Ok(resample(&stereo, src_rate, rate))
+    Ok((stereo, src_rate))
 }
 
 /// Wellenform-Peaks: `buckets` Maxima des Betrags (0..=1) über die ganze Datei, für den Canvas.

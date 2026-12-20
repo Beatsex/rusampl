@@ -4,30 +4,53 @@
 <meta charset="utf-8">
 <title>rusampl</title>
 <style>
-  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #1b1b1f; color: #ddd; }
-  header { display: flex; gap: 12px; align-items: center; padding: 8px; }
-  #q { flex: 1; padding: 6px 8px; }
-  #list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
-  #list li { padding: 4px 12px; cursor: pointer; display: flex; justify-content: space-between; }
-  #list li.sel { background: #3a5fcd; color: #fff; }
+  :root { --bg: #1b1b1b; --panel: #232323; --card: #2c2c2c; --line: rgba(255,255,255,.08); --fg: rgba(255,255,255,.94); --mute: rgba(255,255,255,.70); --dim: rgba(255,255,255,.46); --hover: rgba(255,255,255,.06); --sel: rgba(255,255,255,.085); --acc: #60cdff; --acc-bg: rgba(96,205,255,.55); --warm: #ffb347; --r: 8px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.4 "Segoe UI Variable", system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: var(--bg); color: var(--fg); }
+  input, select, button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; }
+  input:focus, select:focus, button:focus-visible { outline: 2px solid var(--acc); outline-offset: -1px; }
+  button { cursor: pointer; }
+  button:hover { background: #363636; }
+  input[type=checkbox] { accent-color: var(--acc); }
+  header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  #q { flex: 1; min-width: 12em; padding: 6px 10px; }
+  #app { flex: 1; display: grid; grid-template-columns: 160px 1fr 300px; min-height: 0; }
+  nav { padding: 12px 8px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px; }
+  nav h4 { margin: 12px 8px 4px; font-size: 11px; font-weight: 600; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  nav label, nav button { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border: 0; border-radius: 6px; background: none; text-align: left; cursor: pointer; }
+  nav label:hover, nav button:hover { background: var(--hover); }
+  main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  #cols, #list li { display: grid; grid-template-columns: 28px minmax(0, 1fr) 120px 100px 52px; align-items: center; column-gap: 8px; }
+  #cols { padding: 6px 12px; color: var(--dim); font-size: 12px; border-bottom: 1px solid var(--line); }
+  #list { flex: 1; overflow-y: auto; margin: 0; padding: 4px 6px; list-style: none; }
+  #list li { padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+  #list li:hover { background: var(--hover); }
+  #list li.sel { background: var(--sel); }
+  #list li > span:first-of-type, #list li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #list li > span:nth-child(3), #list li > span:nth-child(4), #list li > span:nth-child(5) { color: var(--dim); font-size: 12px; }
+  #list li > span:nth-child(5) { text-align: right; }
   #list li.missing { opacity: .5; text-decoration: line-through; }
-  #list .fav { cursor: pointer; margin-right: 8px; opacity: .35; background: none; border: 0; color: inherit; font: inherit; padding: 0; }
-  #list .fav.on { opacity: 1; color: #ffb347; }
-  #list .chips { opacity: .8; font-size: 12px; margin-left: auto; padding-right: 12px; }
-  #tags { padding: 6px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-height: 28px; }
-  #tags .chip { background: #2a2a33; border-radius: 10px; padding: 2px 8px; }
-  #tags .chip button { background: none; border: 0; color: inherit; cursor: pointer; }
-  #tags .file { font-style: italic; opacity: .7; }
-  #wave { width: 100%; height: 120px; background: #111; display: block; cursor: ew-resize; }
-  #kitview { border-top: 1px solid #333; padding: 8px 12px; max-height: 40vh; overflow-y: auto; }
+  #list .fav { margin: 0; opacity: .35; background: none; border: 0; padding: 0; font-size: 15px; }
+  #list .fav.on { opacity: 1; color: var(--warm); }
+  aside { border-left: 1px solid var(--line); background: var(--panel); padding: 12px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; }
+  #wave { width: 100%; height: 120px; background: var(--bg); display: block; cursor: ew-resize; border-radius: var(--r); }
+  #tags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-height: 28px; }
+  #tags .chip { background: #2f2f2f; border-radius: 10px; padding: 2px 4px 2px 10px; }
+  #tags .chip button { background: none; border: 0; padding: 0 4px; }
+  #tags .file { font-style: italic; color: var(--mute); }
+  #tags input { width: calc(50% - 3px); }
+  #tags input#newtag { width: 100%; }
+  #gainrow { display: flex; gap: 8px; align-items: center; }
+  #gainrow input { flex: 1; padding: 0; }
+  #kitview { border-top: 1px solid var(--line); padding: 8px 12px; max-height: 40vh; overflow-y: auto; }
   #kitview[hidden] { display: none; }
-  #kitbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  #kitbar, #exportbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
   #pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
-  .pad { background: #2a2a33; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .pad { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 6px; display: flex; flex-direction: column; gap: 4px; }
   .pad.missing { opacity: .6; border: 1px dashed #c55; }
-  .pad .hit { padding: 10px 6px; cursor: pointer; background: #3a5fcd; color: #fff; border: 0; border-radius: 4px; font: inherit; text-align: left; }
+  .pad .hit { padding: 10px 6px; background: var(--sel); border: 0; border-radius: 6px; text-align: left; }
   .pad.missing .hit { background: #55333a; cursor: not-allowed; }
-  .pad .hit.on { background: #ffb347; color: #000; }
+  .pad .hit.on { background: var(--warm); color: #000; }
   .pad .row { display: flex; gap: 4px; align-items: center; font-size: 12px; }
   .pad .row input[type=number] { width: 4.2em; }
 </style>
@@ -35,30 +58,53 @@
 <body>
 <header>
   <input id="q" type="search" placeholder="Suchen (Name, Pfad, Tags)" autofocus>
-  <label><input id="favonly" type="checkbox"> Favoriten</label>
-  <input id="tagq" type="search" placeholder="Tag-Filter" size="10">
-  <input id="bpmmin" type="number" placeholder="BPM von" min="1" max="999" style="width:5.5em">
+  <input id="tagq" type="search" placeholder="Tag" size="8">
+  <input id="bpmmin" type="number" placeholder="BPM von" min="1" max="999" style="width:7em">
   <input id="bpmmax" type="number" placeholder="bis" min="1" max="999" style="width:4.5em">
   <input id="keyq" type="search" placeholder="Tonart" size="5">
-  <label><input id="auto" type="checkbox" checked> Auto-Play</label>
-  <button id="kitbtn">Kits</button>
-  <label>Gain <input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></label>
 </header>
-<ul id="list"></ul>
-<div id="tags"></div>
-<canvas id="wave"></canvas>
-<section id="kitview" hidden>
-  <div id="kitbar">
-    <select id="kitsel" aria-label="Kit"></select>
-    <input id="kitname" placeholder="Kit umbenennen ⏎" size="14">
-    <input id="newkit" placeholder="Neues Kit ⏎" size="12">
-    <select id="addcat" aria-label="Kategorie"></select>
-    <button id="addentry" title="Ausgewähltes Sample aus der Library hinzufügen">+ Sample</button>
-    <input id="newcat" placeholder="Neue Kategorie ⏎" size="14">
-    <span id="kiterr" style="color:#f77"></span>
-  </div>
-  <div id="pads"></div>
-</section>
+<div id="app">
+  <nav>
+    <h4>Ansicht</h4>
+    <label><input id="favonly" type="checkbox"> ★ Favoriten</label>
+    <button id="kitbtn">▦ Kits</button>
+    <h4>Vorhören</h4>
+    <label><input id="auto" type="checkbox" checked> Auto-Play</label>
+  </nav>
+  <main>
+    <div id="cols"><span></span><span>Name</span><span>Tags</span><span>BPM, Tonart</span><span>Dauer</span></div>
+    <ul id="list"></ul>
+    <section id="kitview" hidden>
+      <div id="kitbar">
+        <select id="kitsel" aria-label="Kit"></select>
+        <input id="kitname" placeholder="Kit umbenennen ⏎" size="14">
+        <input id="newkit" placeholder="Neues Kit ⏎" size="12">
+        <select id="addcat" aria-label="Kategorie"></select>
+        <button id="addentry" title="Ausgewähltes Sample aus der Library hinzufügen">+ Sample</button>
+        <input id="newcat" placeholder="Neue Kategorie ⏎" size="14">
+        <span id="kiterr" style="color:#f77"></span>
+      </div>
+      <div id="exportbar">
+        <input id="exdest" placeholder="Zielordner, z. B. C:\Kits" size="22" aria-label="Zielordner">
+        <select id="exfmt" aria-label="Format">
+          <option value="wav24">WAV 24</option><option value="wav16">WAV 16</option><option value="wav32f">WAV 32f</option>
+          <option value="flac">FLAC</option><option value="original">Original behalten</option>
+        </select>
+        <label><input id="exnorm" type="checkbox"> -1 dBFS</label>
+        <input id="tplkit" placeholder="Vorlage Kit" size="14" title="Platzhalter: {name} {kategorie} {nummer} {bpm} {tonart}; leer = global">
+        <input id="tplglobal" placeholder="Vorlage global: {name}" size="14" title="Platzhalter: {name} {kategorie} {nummer} {bpm} {tonart}">
+        <button id="exbtn">Exportieren</button>
+        <span id="exres"></span>
+      </div>
+      <div id="pads"></div>
+    </section>
+  </main>
+  <aside>
+    <canvas id="wave"></canvas>
+    <div id="gainrow"><label for="gain">Gain</label><input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></div>
+    <div id="tags"></div>
+  </aside>
+</div>
 <script>
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
@@ -93,11 +139,11 @@ async function refresh(keep = false) {
     label.textContent = name(path);
     const chips = document.createElement('span');
     chips.className = 'chips';
-    chips.textContent = tags.join(' · ');
+    chips.textContent = tags.join(', ');
     const dur = document.createElement('span');
     dur.textContent = (ms ?? 0) / 1000 + ' s';
     const bk = document.createElement('span');
-    bk.textContent = [bpm && Math.round(bpm * 10) / 10 + (bpmM ? '*' : ''), key && key + (keyM ? '*' : '')].filter(Boolean).join(' · ');
+    bk.textContent = [bpm && Math.round(bpm * 10) / 10 + (bpmM ? '*' : ''), key && key + (keyM ? '*' : '')].filter(Boolean).join(', ');
     bk.title = '* = manuell gesetzt';
     li.append(star, label, chips, bk, dur);
     return li;
@@ -155,7 +201,7 @@ function drawTags() {
   box.replaceChildren(...items);
 }
 
-// Fehler (z. B. Sample inzwischen entfernt) werden geschluckt; die neu geladene Liste zeigt den echten Stand.
+// Fehler (z. B. Sample inzwischen entfernt) werden geschluckt; die neu geladene Liste zeigt den aktuellen Stand.
 async function mutate(cmd, args) {
   await invoke(cmd, args).catch(() => {});
   await refresh(true);
@@ -185,7 +231,7 @@ function draw(posMs) {
   const c = $('wave'), dpr = devicePixelRatio;
   const w = (c.width = c.clientWidth * dpr), h = (c.height = c.clientHeight * dpr);
   const g = c.getContext('2d');
-  g.fillStyle = '#6f8fff';
+  g.fillStyle = '#60cdff';
   peaks.forEach((p, k) => {
     const x = (k / peaks.length) * w, bar = Math.max(1, p * h);
     g.fillRect(x, (h - bar) / 2, Math.max(1, w / peaks.length), bar);
@@ -271,6 +317,9 @@ async function loadKits(keepKit = true) {
   $('kitsel').replaceChildren(...kits.map(([id, n]) => new Option(n, id, false, id === kit)));
   $('kitname').value = kit === null ? '' : kits.find((k) => k[0] === kit)[1];
   $('addcat').replaceChildren(...cats.map((c) => new Option(c, c)));
+  $('tplkit').value = kit === null ? '' : (await invoke('name_template', { kit })) ?? '';
+  $('tplglobal').value = (await invoke('name_template', { kit: null })) ?? '';
+  $('exdest').value ||= localStorage.exdest ?? '';
   await loadEntries();
 }
 
@@ -301,7 +350,7 @@ function drawPads() {
     const hit = document.createElement('button');
     hit.className = 'hit';
     hit.disabled = !!missing;
-    hit.textContent = `${PAD_KEYS[i] ? PAD_KEYS[i].toUpperCase() + ' · ' : ''}${name(path)}${missing ? ' (fehlt)' : ''}`;
+    hit.textContent = `${PAD_KEYS[i] ? PAD_KEYS[i].toUpperCase() + '  ' : ''}${name(path)}${missing ? ' (fehlt)' : ''}`;
     hit.title = path;
     hit.addEventListener('pointerdown', () => tapPad(i));
     hit.addEventListener('keydown', (ev) => { if (ev.key === ' ' || ev.key === 'Enter') ev.preventDefault(); }); // Tasten antippen nur per Pad-Taste
@@ -345,6 +394,19 @@ $('addentry').onclick = async () => {
   if (kit === null || sel < 0) return kerr('Kit und Sample wählen');
   await kcall('add_entry', { kit, path: rows[sel][0], category: $('addcat').value }).catch(() => {});
   await loadEntries();
+};
+// Leeres Feld setzt die Vorlage zurück (Kit: auf global, global: auf {name}).
+$('tplkit').onchange = () => kit !== null && kcall('set_name_template', { kit, template: $('tplkit').value || null }).catch(() => {});
+$('tplglobal').onchange = () => kcall('set_name_template', { kit: null, template: $('tplglobal').value || null }).catch(() => {});
+$('exbtn').onclick = async () => {
+  if (kit === null) return kerr('Kit wählen');
+  localStorage.exdest = $('exdest').value;
+  $('exres').textContent = 'Exportiere …';
+  try {
+    const [folder, n, skipped] = await kcall('export_kit', { kit, dest: $('exdest').value, format: $('exfmt').value, normalize: $('exnorm').checked });
+    $('exres').textContent = `${n} Dateien nach ${folder}` + (skipped.length ? `, ${skipped.length} übersprungen` : '');
+    $('exres').title = skipped.join('\n');
+  } catch { $('exres').textContent = ''; }
 };
 $('kitbtn').onclick = () => {
   const open = $('kitview').hidden;

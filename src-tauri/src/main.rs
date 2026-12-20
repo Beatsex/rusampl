@@ -132,6 +132,36 @@ fn remove_entry(db: State<Db>, entry: i64) -> Result<(), String> {
     kit::remove_entry(&*db.lock().map_err(|e| e.to_string())?, entry).map_err(db_err)
 }
 
+/// Exportiert das Kit; Antwort: (Ordner, geschriebene Dateien, übersprungen als "Pfad: Grund").
+#[tauri::command]
+fn export_kit(db: State<Db>, kit: i64, dest: String, format: String, normalize: bool) -> Result<(String, usize, Vec<String>), String> {
+    use rusampl_core::export::{self, Format};
+    let format = match format.as_str() {
+        "wav16" => Format::Wav16,
+        "wav24" => Format::Wav24,
+        "wav32f" => Format::Wav32f,
+        "flac" => Format::Flac,
+        "original" => Format::Original,
+        f => return Err(format!("unbekanntes Format: {f}")),
+    };
+    if dest.trim().is_empty() {
+        return Err("Zielordner fehlt".into());
+    }
+    let r = export::export_kit(&*db.lock().map_err(|e| e.to_string())?, kit, std::path::Path::new(dest.trim()), &export::Options { format, normalize })?;
+    Ok((r.folder.to_string_lossy().into_owned(), r.written.len(), r.skipped.into_iter().map(|(p, w)| format!("{p}: {w}")).collect()))
+}
+
+/// Namensvorlage lesen; `kit` None = global.
+#[tauri::command]
+fn name_template(db: State<Db>, kit: Option<i64>) -> Result<Option<String>, String> {
+    rusampl_core::export::template(&*db.lock().map_err(|e| e.to_string())?, kit).map_err(db_err)
+}
+
+#[tauri::command]
+fn set_name_template(db: State<Db>, kit: Option<i64>, template: Option<String>) -> Result<(), String> {
+    rusampl_core::export::set_template(&*db.lock().map_err(|e| e.to_string())?, kit, template.as_deref()).map_err(db_err)
+}
+
 /// Antippen eines Kit-Eintrags: legt sich über Laufendes (polyphon).
 #[tauri::command]
 fn tap(player: State<Player>, path: String, start: f32, end: f32, gain: f32) {
@@ -140,7 +170,7 @@ fn tap(player: State<Player>, path: String, start: f32, end: f32, gain: f32) {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, set_bpm, set_key, peaks, play, stop, position, kits, create_kit, rename_kit, categories, add_category, kit_entries, add_entry, set_entry, remove_entry, tap])
+        .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, set_bpm, set_key, peaks, play, stop, position, kits, create_kit, rename_kit, categories, add_category, kit_entries, add_entry, set_entry, remove_entry, tap, export_kit, name_template, set_name_template])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

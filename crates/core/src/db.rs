@@ -58,6 +58,11 @@ ALTER TABLE kit_entry ADD COLUMN category TEXT NOT NULL DEFAULT '';
 ALTER TABLE kit_entry ADD COLUMN trim_start REAL NOT NULL DEFAULT 0;
 ALTER TABLE kit_entry ADD COLUMN trim_end REAL NOT NULL DEFAULT 1;
 ALTER TABLE kit_entry ADD COLUMN gain REAL NOT NULL DEFAULT 1;
+"#,
+// Namensvorlagen für den Export (10): global in setting, pro Kit in kit.name_template.
+r#"
+CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+ALTER TABLE kit ADD COLUMN name_template TEXT;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
