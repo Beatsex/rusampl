@@ -188,6 +188,10 @@ impl Player {
         Self::with_opener(Box::new(open_cpal), Duration::from_secs(5))
     }
 
+    pub fn with_idle(idle: Duration) -> Self {
+        Self::with_opener(Box::new(open_cpal), idle)
+    }
+
     /// Fehler beim Öffnen oder Decodieren landen auf stderr; `play` meldet sie nicht zurück.
     pub fn with_opener(open: Opener, idle: Duration) -> Self {
         let (tx, rx) = mpsc::channel();
