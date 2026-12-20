@@ -170,6 +170,7 @@ fn tap(player: State<Player>, path: String, start: f32, end: f32, gain: f32) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, set_bpm, set_key, peaks, play, stop, position, kits, create_kit, rename_kit, categories, add_category, kit_entries, add_entry, set_entry, remove_entry, tap, export_kit, name_template, set_name_template])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;

@@ -86,6 +86,7 @@
       </div>
       <div id="exportbar">
         <input id="exdest" placeholder="Zielordner, z. B. C:\Kits" size="22" aria-label="Zielordner">
+        <button id="expick" title="Zielordner wählen">…</button>
         <select id="exfmt" aria-label="Format">
           <option value="wav24">WAV 24</option><option value="wav16">WAV 16</option><option value="wav32f">WAV 32f</option>
           <option value="flac">FLAC</option><option value="original">Original behalten</option>
@@ -398,6 +399,10 @@ $('addentry').onclick = async () => {
 // Leeres Feld setzt die Vorlage zurück (Kit: auf global, global: auf {name}).
 $('tplkit').onchange = () => kit !== null && kcall('set_name_template', { kit, template: $('tplkit').value || null }).catch(() => {});
 $('tplglobal').onchange = () => kcall('set_name_template', { kit: null, template: $('tplglobal').value || null }).catch(() => {});
+$('expick').onclick = async () => {
+  const dir = await window.__TAURI__.dialog.open({ directory: true, defaultPath: $('exdest').value || undefined });
+  if (dir) $('exdest').value = dir;
+};
 $('exbtn').onclick = async () => {
   if (kit === null) return kerr('Kit wählen');
   localStorage.exdest = $('exdest').value;
