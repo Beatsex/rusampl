@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Engine-Render-Funktion ist ohne Audio-Gerät testbar (Wiedergabe, Stop, Abbruch durch neues Sample)
-- [ ] Allokator-Wächter-Test schlägt bei Allokation im Callback fehl
-- [ ] Kommunikation über rtrb, Freigabe über basedrop oder Collector-Thread
-- [ ] Device wird nach kurzer Inaktivität freigegeben und beim nächsten Abspielen neu geöffnet
-- [ ] Samplerate- und Kanalunterschiede werden außerhalb des Callbacks angepasst
+- [x] Engine-Render-Funktion ist ohne Audio-Gerät testbar (Wiedergabe, Stop, Abbruch durch neues Sample)
+- [x] Allokator-Wächter-Test schlägt bei Allokation im Callback fehl
+- [x] Kommunikation über rtrb, Freigabe über basedrop oder Collector-Thread
+- [x] Device wird nach kurzer Inaktivität freigegeben und beim nächsten Abspielen neu geöffnet
+- [x] Samplerate- und Kanalunterschiede werden außerhalb des Callbacks angepasst

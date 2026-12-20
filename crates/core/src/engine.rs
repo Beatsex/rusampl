@@ -1,0 +1,458 @@
+//! Wiedergabe-Engine: `Engine::render` läuft im Audio-Callback (keine Locks, keine
+//! Allokation); `Player` steuert Decoding, Device-Lebenszyklus und Freigabe.
+use basedrop::{Collector, Handle, Shared};
+use rtrb::{Consumer, Producer, RingBuffer};
+use std::any::Any;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Dekodiertes Sample: interleaved Stereo in der Samplerate des Ausgabegeräts.
+pub struct Sample(Vec<f32>);
+
+pub enum Cmd {
+    Play(Shared<Sample>),
+    Stop,
+}
+
+struct Voice {
+    sample: Shared<Sample>,
+    pos: usize,
+}
+
+/// Gehört dem Audio-Callback.
+pub struct Engine {
+    rx: Consumer<Cmd>,
+    voice: Option<Voice>,
+    out_channels: usize,
+    active: Arc<AtomicBool>,
+}
+
+impl Engine {
+    pub fn new(rx: Consumer<Cmd>, out_channels: u16, active: Arc<AtomicBool>) -> Self {
+        Engine { rx, voice: None, out_channels: out_channels.max(1) as usize, active }
+    }
+
+    /// Füllt `out` (interleaved, `out_channels` Kanäle). Wird vom Callback aufgerufen.
+    pub fn render(&mut self, out: &mut [f32]) {
+        while let Ok(cmd) = self.rx.pop() {
+            // Das Zuweisen gibt die alte Voice ab: Shared-Drop reiht nur in den Collector ein.
+            self.voice = match cmd {
+                Cmd::Play(sample) => Some(Voice { sample, pos: 0 }),
+                Cmd::Stop => None,
+            };
+        }
+        out.fill(0.0);
+        let mut finished = false;
+        if let Some(v) = &mut self.voice {
+            let data = &v.sample.0;
+            for frame in out.chunks_exact_mut(self.out_channels) {
+                let Some(lr) = data.get(v.pos..v.pos + 2) else {
+                    finished = true;
+                    break;
+                };
+                v.pos += 2;
+                match frame {
+                    [m] => *m = (lr[0] + lr[1]) * 0.5,
+                    [l, r, ..] => {
+                        *l = lr[0];
+                        *r = lr[1];
+                    }
+                    [] => {}
+                }
+            }
+        }
+        if finished {
+            self.voice = None;
+        }
+        self.active.store(self.voice.is_some(), Ordering::Relaxed);
+    }
+}
+
+/// Dekodiert `path` per symphonia zu interleaved Stereo bei `rate` (läuft nie im Callback).
+pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::errors::Error;
+    use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+
+    let err = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(|e| err(&e))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| err(&e))?;
+    let track = format.default_track(TrackType::Audio).ok_or_else(|| err(&"keine Audiospur"))?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| err(&"keine Audio-Parameter"))?;
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| err(&e))?;
+    let track_id = track.id;
+
+    let (mut stereo, mut src_rate) = (Vec::new(), rate);
+    let mut buf: Vec<f32> = Vec::new();
+    while let Some(packet) = format.next_packet().map_err(|e| err(&e))? {
+        if packet.track_id != track_id {
+            continue;
+        }
+        match decoder.decode(&packet) {
+            Ok(audio) => {
+                src_rate = audio.spec().rate();
+                let ch = audio.spec().channels().count().max(1);
+                buf.resize(audio.samples_interleaved(), 0.0);
+                audio.copy_to_slice_interleaved(&mut buf);
+                // shortcut: Mehrkanal wird auf die ersten zwei Kanäle gekürzt, bei Bedarf Downmix.
+                for f in buf.chunks_exact(ch) {
+                    stereo.push(f[0]);
+                    stereo.push(f[ch.min(2) - 1]);
+                }
+            }
+            Err(Error::DecodeError(_)) => {}
+            Err(e) => return Err(err(&e)),
+        }
+    }
+    Ok(resample(&stereo, src_rate, rate))
+}
+
+// shortcut: lineare Interpolation (hörbare Aliasing-Reste bei großen Faktoren), bei Bedarf rubato.
+fn resample(stereo: &[f32], from: u32, to: u32) -> Vec<f32> {
+    let frames = stereo.len() / 2;
+    if from == to || frames == 0 {
+        return stereo.to_vec();
+    }
+    let ratio = from as f64 / to as f64;
+    let out_frames = (frames as f64 / ratio).round() as usize;
+    let mut out = Vec::with_capacity(out_frames * 2);
+    for i in 0..out_frames {
+        let src = i as f64 * ratio;
+        let i0 = (src as usize).min(frames - 1);
+        let i1 = (i0 + 1).min(frames - 1);
+        let t = (src - i0 as f64) as f32;
+        for c in 0..2 {
+            out.push(stereo[i0 * 2 + c] * (1.0 - t) + stereo[i1 * 2 + c] * t);
+        }
+    }
+    out
+}
+
+/// Öffnet ein Ausgabegerät und startet die Engine darauf. Liefert (Wächter, der den Stream am
+/// Leben hält, Samplerate). Läuft auf dem Audio-Verwaltungs-Thread.
+pub type Opener = Box<dyn FnMut(Consumer<Cmd>, Arc<AtomicBool>) -> Result<(Box<dyn Any>, u32), String> + Send>;
+
+fn open_cpal(rx: Consumer<Cmd>, active: Arc<AtomicBool>) -> Result<(Box<dyn Any>, u32), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let device = cpal::default_host().default_output_device().ok_or("kein Ausgabegerät")?;
+    let cfg = device.default_output_config().map_err(|e| e.to_string())?;
+    // shortcut: nur f32-Geräte (WASAPI/CoreAudio-Standard), bei Bedarf Formatwandlung ohne Allokation.
+    if cfg.sample_format() != cpal::SampleFormat::F32 {
+        return Err(format!("Sample-Format {} nicht unterstützt", cfg.sample_format()));
+    }
+    let (rate, channels) = (cfg.sample_rate(), cfg.channels());
+    let mut engine = Engine::new(rx, channels, active);
+    let stream = device
+        .build_output_stream(
+            cfg.into(),
+            move |data: &mut [f32], _: &cpal::OutputCallbackInfo| engine.render(data),
+            |e| eprintln!("Audio-Stream: {e}"),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((Box::new(stream), rate))
+}
+
+enum Ctl {
+    Play(PathBuf),
+    Stop,
+}
+
+/// Handle für die Oberfläche; die Arbeit passiert auf einem eigenen Thread (cpal-Streams sind
+/// nicht überall `Send`).
+pub struct Player {
+    tx: Sender<Ctl>,
+}
+
+impl Player {
+    pub fn new() -> Self {
+        Self::with_opener(Box::new(open_cpal), Duration::from_secs(5))
+    }
+
+    /// Fehler beim Öffnen oder Decodieren landen auf stderr; `play` meldet sie nicht zurück.
+    pub fn with_opener(open: Opener, idle: Duration) -> Self {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || manage(rx, open, idle));
+        Player { tx }
+    }
+
+    pub fn play(&self, path: PathBuf) {
+        let _ = self.tx.send(Ctl::Play(path));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(Ctl::Stop);
+    }
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Open {
+    _stream: Box<dyn Any>,
+    tx: Producer<Cmd>,
+    rate: u32,
+    active: Arc<AtomicBool>,
+}
+
+fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration) {
+    let mut collector = Collector::new();
+    let handle: Handle = collector.handle();
+    let mut out: Option<Open> = None;
+    loop {
+        match rx.recv_timeout(idle) {
+            Ok(Ctl::Play(path)) => {
+                if out.is_none() {
+                    let (tx, cons) = RingBuffer::new(16);
+                    let active = Arc::new(AtomicBool::new(false));
+                    match open(cons, active.clone()) {
+                        Ok((_stream, rate)) => out = Some(Open { _stream, tx, rate, active }),
+                        Err(e) => eprintln!("Gerät öffnen: {e}"),
+                    }
+                }
+                if let Some(o) = &mut out {
+                    match load(&path, o.rate) {
+                        Ok(data) => {
+                            let _ = o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data))));
+                        }
+                        Err(e) => eprintln!("Laden: {e}"),
+                    }
+                }
+            }
+            Ok(Ctl::Stop) => {
+                if let Some(o) = &mut out {
+                    let _ = o.tx.push(Cmd::Stop);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if out.as_ref().is_some_and(|o| !o.active.load(Ordering::Relaxed)) {
+                    out = None; // gibt das Device frei, andere Programme (DAW) können es nutzen
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        collector.collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::{temp_dir, write_wav};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicUsize;
+
+    // Zählt Allokationen und Freigaben des aktuellen Threads, solange er "scharf" ist.
+    struct Guard;
+    thread_local! { static ARMED: Cell<bool> = const { Cell::new(false) }; }
+    static HITS: AtomicUsize = AtomicUsize::new(0);
+    fn hit() {
+        if ARMED.try_with(Cell::get).unwrap_or(false) {
+            HITS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    unsafe impl GlobalAlloc for Guard {
+        unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            hit();
+            System.alloc(l)
+        }
+        unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            hit();
+            System.dealloc(p, l)
+        }
+        unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            hit();
+            System.realloc(p, l, n)
+        }
+    }
+    #[global_allocator]
+    static A: Guard = Guard;
+
+    /// Führt `f` aus und liefert die Zahl der Allokationen/Freigaben darin.
+    fn allocs(f: impl FnOnce()) -> usize {
+        HITS.store(0, Ordering::Relaxed);
+        ARMED.with(|a| a.set(true));
+        f();
+        ARMED.with(|a| a.set(false));
+        HITS.load(Ordering::Relaxed)
+    }
+
+    struct Rig {
+        engine: Engine,
+        tx: Producer<Cmd>,
+        collector: Collector,
+        active: Arc<AtomicBool>,
+    }
+    fn rig(channels: u16) -> Rig {
+        let (tx, rx) = RingBuffer::new(16);
+        let active = Arc::new(AtomicBool::new(false));
+        Rig { engine: Engine::new(rx, channels, active.clone()), tx, collector: Collector::new(), active }
+    }
+    impl Rig {
+        fn play(&mut self, frames: &[(f32, f32)]) {
+            let data = frames.iter().flat_map(|&(l, r)| [l, r]).collect();
+            self.tx.push(Cmd::Play(Shared::new(&self.collector.handle(), Sample(data)))).ok().unwrap();
+        }
+    }
+
+    #[test]
+    fn plays_then_falls_silent() {
+        let mut r = rig(2);
+        r.play(&[(0.1, 0.2), (0.3, 0.4), (0.5, 0.6)]);
+        let mut out = [9.0; 8];
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.0, 0.0]);
+        assert!(!r.active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn continues_across_blocks_and_reports_active() {
+        let mut r = rig(2);
+        r.play(&[(1.0, 1.0), (2.0, 2.0), (3.0, 3.0)]);
+        let mut out = [0.0; 4];
+        r.engine.render(&mut out);
+        assert!(r.active.load(Ordering::Relaxed));
+        r.engine.render(&mut out);
+        assert_eq!(out, [3.0, 3.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn stop_silences() {
+        let mut r = rig(2);
+        r.play(&[(1.0, 1.0); 10]);
+        r.engine.render(&mut [0.0; 4]);
+        r.tx.push(Cmd::Stop).ok().unwrap();
+        let mut out = [9.0; 4];
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        assert!(!r.active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn new_sample_aborts_previous() {
+        let mut r = rig(2);
+        r.play(&[(1.0, 1.0); 10]);
+        r.engine.render(&mut [0.0; 4]);
+        r.play(&[(5.0, 6.0)]);
+        let mut out = [0.0; 4];
+        r.engine.render(&mut out);
+        assert_eq!(out, [5.0, 6.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn maps_to_device_channels() {
+        let mut r = rig(1);
+        r.play(&[(0.2, 0.4)]);
+        let mut mono = [0.0; 2];
+        r.engine.render(&mut mono);
+        assert!((mono[0] - 0.3).abs() < 1e-6 && mono[1] == 0.0);
+        let mut r = rig(4);
+        r.play(&[(0.2, 0.4)]);
+        let mut quad = [9.0; 4];
+        r.engine.render(&mut quad);
+        assert_eq!(quad, [0.2, 0.4, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn guard_detects_allocation() {
+        assert!(allocs(|| drop(std::hint::black_box(vec![1u8; 16]))) > 0);
+    }
+
+    #[test]
+    fn render_does_not_allocate() {
+        let mut r = rig(2);
+        r.play(&[(1.0, 1.0); 5]);
+        let mut out = [0.0; 4];
+        r.engine.render(&mut out); // Voice erstellen und mitten im Sample sein
+        r.play(&[(2.0, 2.0); 3]); // Ersetzen: alte Voice wird im Callback abgegeben
+        r.tx.push(Cmd::Stop).ok().unwrap();
+        r.play(&[(3.0, 3.0); 2]);
+        let n = allocs(|| {
+            for _ in 0..4 {
+                r.engine.render(&mut out); // inkl. Sample-Ende und Stille
+            }
+        });
+        assert_eq!(n, 0);
+        r.collector.collect();
+    }
+
+    #[test]
+    fn load_converts_mono_to_stereo_at_device_rate() {
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 22050, 441);
+        let same = load(&p, 22050).unwrap();
+        assert_eq!(same.len(), 882);
+        assert_eq!(same[2 * 5], same[2 * 5 + 1]);
+        let up = load(&p, 44100).unwrap();
+        assert_eq!(up.len(), 882 * 2);
+    }
+
+    #[test]
+    fn load_reports_bad_file() {
+        let dir = temp_dir();
+        let p = dir.path().join("x.wav");
+        std::fs::write(&p, b"kein audio").unwrap();
+        assert!(load(&p, 44100).is_err());
+    }
+
+    #[test]
+    fn device_is_released_when_idle_and_reopened() {
+        use std::sync::atomic::AtomicUsize;
+        struct Dev(Arc<AtomicUsize>);
+        impl Drop for Dev {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let (opened, closed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (o, c) = (opened.clone(), closed.clone());
+        let player = Player::with_opener(
+            Box::new(move |_rx, _active| {
+                o.fetch_add(1, Ordering::SeqCst);
+                Ok((Box::new(Dev(c.clone())), 44100))
+            }),
+            Duration::from_millis(60),
+        );
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 100);
+        let wait = |cond: &dyn Fn() -> bool| {
+            for _ in 0..200 {
+                if cond() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("Zeitüberschreitung");
+        };
+        player.play(p.clone());
+        wait(&|| opened.load(Ordering::SeqCst) == 1);
+        wait(&|| closed.load(Ordering::SeqCst) == 1);
+        player.play(p);
+        wait(&|| opened.load(Ordering::SeqCst) == 2);
+    }
+}
