@@ -1,5 +1,106 @@
 <!doctype html>
 <html lang="de">
-<head><meta charset="utf-8"><title>rusampl</title></head>
-<body></body>
+<head>
+<meta charset="utf-8">
+<title>rusampl</title>
+<style>
+  body { margin: 0; font: 14px system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; background: #1b1b1f; color: #ddd; }
+  header { display: flex; gap: 12px; align-items: center; padding: 8px; }
+  #q { flex: 1; padding: 6px 8px; }
+  #list { flex: 1; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #list li { padding: 4px 12px; cursor: pointer; display: flex; justify-content: space-between; }
+  #list li.sel { background: #3a5fcd; color: #fff; }
+  #list li.missing { opacity: .5; text-decoration: line-through; }
+  #wave { width: 100%; height: 120px; background: #111; display: block; }
+</style>
+</head>
+<body>
+<header>
+  <input id="q" type="search" placeholder="Suchen (Name, Pfad, Tags)" autofocus>
+  <label><input id="auto" type="checkbox" checked> Auto-Play</label>
+</header>
+<ul id="list"></ul>
+<canvas id="wave"></canvas>
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+let rows = [], sel = -1, peaks = [], durMs = 0, token = 0;
+
+const name = (p) => p.split(/[\\/]/).pop();
+
+async function refresh() {
+  const token0 = ++token;
+  const r = await invoke('list', { query: $('q').value });
+  if (token0 !== token) return;
+  rows = r;
+  $('list').replaceChildren(...rows.map(([path, missing, ms], i) => {
+    const li = document.createElement('li');
+    li.title = path;
+    if (missing) li.className = 'missing';
+    li.dataset.i = i;
+    li.append(name(path), (ms ?? 0) / 1000 + ' s');
+    return li;
+  }));
+  sel = -1;
+  peaks = [];
+  draw(null);
+}
+
+async function select(i, play) {
+  if (i < 0 || i >= rows.length) return;
+  sel = i;
+  const [path, missing, ms] = rows[i];
+  [...$('list').children].forEach((li, j) => li.classList.toggle('sel', j === i));
+  $('list').children[i].scrollIntoView({ block: 'nearest' });
+  durMs = ms ?? 0;
+  const mine = token;
+  peaks = [];
+  draw(null);
+  invoke(play && !missing ? 'play' : 'stop', { path });
+  if (missing) return;
+  const pk = await invoke('peaks', { path }).catch(() => []);
+  if (sel === i && mine === token) peaks = pk;
+}
+
+function draw(posMs) {
+  const c = $('wave'), dpr = devicePixelRatio;
+  const w = (c.width = c.clientWidth * dpr), h = (c.height = c.clientHeight * dpr);
+  const g = c.getContext('2d');
+  g.fillStyle = '#6f8fff';
+  peaks.forEach((p, k) => {
+    const x = (k / peaks.length) * w, bar = Math.max(1, p * h);
+    g.fillRect(x, (h - bar) / 2, Math.max(1, w / peaks.length), bar);
+  });
+  if (posMs != null && durMs > 0 && posMs <= durMs) {
+    g.fillStyle = '#fff';
+    g.fillRect(Math.min(posMs / durMs, 1) * w, 0, dpr, h);
+  }
+}
+
+// Der Playhead fragt die Position im Backend ab; ohne laufendes Sample steht er nicht.
+async function tick() {
+  draw(sel >= 0 ? await invoke('position').catch(() => null) : null);
+  requestAnimationFrame(tick);
+}
+
+$('q').addEventListener('input', refresh);
+$('list').addEventListener('click', (e) => {
+  const li = e.target.closest('li');
+  if (li) select(+li.dataset.i, $('auto').checked);
+});
+addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    select(Math.max(0, Math.min(rows.length - 1, sel + (e.key === 'ArrowDown' ? 1 : -1))), $('auto').checked);
+  } else if (e.key === 'Enter' && sel >= 0) {
+    invoke('play', { path: rows[sel][0] });
+  } else if (e.key === 'Escape') {
+    invoke('stop');
+  }
+});
+
+refresh();
+tick();
+</script>
+</body>
 </html>

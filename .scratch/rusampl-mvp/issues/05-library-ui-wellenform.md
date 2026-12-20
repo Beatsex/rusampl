@@ -4,9 +4,9 @@
 
 **Blocked by:** 02, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Liste mit Suchfeld zeigt Treffer live
-- [ ] Pfeiltasten wählen und spielen ab, Auto-Play abschaltbar
-- [ ] Wellenform-Peaks kommen vorberechnet aus dem Backend und werden nur auf Canvas gezeichnet
-- [ ] Playhead läuft synchron zur Wiedergabe
+- [x] Liste mit Suchfeld zeigt Treffer live
+- [x] Pfeiltasten wählen und spielen ab, Auto-Play abschaltbar
+- [x] Wellenform-Peaks kommen vorberechnet aus dem Backend und werden nur auf Canvas gezeichnet
+- [x] Playhead läuft synchron zur Wiedergabe

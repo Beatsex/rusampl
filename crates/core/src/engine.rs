@@ -6,8 +6,8 @@ use std::any::Any;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// Dekodiertes Sample: interleaved Stereo in der Samplerate des Ausgabegeräts.
 pub struct Sample(Vec<f32>);
@@ -125,6 +125,19 @@ pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
     Ok(resample(&stereo, src_rate, rate))
 }
 
+/// Wellenform-Peaks: `buckets` Maxima des Betrags (0..=1) über die ganze Datei, für den Canvas.
+// shortcut: dekodiert die ganze Datei bei jedem Aufruf (kein Cache), bei Bedarf Peaks in der DB ablegen.
+pub fn peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, String> {
+    let data = load(path, 44100)?;
+    let frames = data.len() / 2;
+    let mut out = vec![0.0f32; buckets];
+    for (i, f) in data.chunks_exact(2).enumerate() {
+        let b = i * buckets / frames;
+        out[b] = out[b].max(f[0].abs()).max(f[1].abs()).min(1.0);
+    }
+    Ok(out)
+}
+
 // shortcut: lineare Interpolation (hörbare Aliasing-Reste bei großen Faktoren), bei Bedarf rubato.
 fn resample(stereo: &[f32], from: u32, to: u32) -> Vec<f32> {
     let frames = stereo.len() / 2;
@@ -181,6 +194,7 @@ enum Ctl {
 /// nicht überall `Send`).
 pub struct Player {
     tx: Sender<Ctl>,
+    started: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Player {
@@ -195,8 +209,17 @@ impl Player {
     /// Fehler beim Öffnen oder Decodieren landen auf stderr; `play` meldet sie nicht zurück.
     pub fn with_opener(open: Opener, idle: Duration) -> Self {
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || manage(rx, open, idle));
-        Player { tx }
+        let started = Arc::new(Mutex::new(None));
+        let s = started.clone();
+        std::thread::spawn(move || manage(rx, open, idle, s));
+        Player { tx, started }
+    }
+
+    /// Zeit seit Start des aktuellen Samples; `None`, wenn nichts läuft. Ob es schon zu Ende
+    /// ist, weiß der Aufrufer über die Dauer.
+    // shortcut: Uhr statt Callback-Position (Gerätepuffer ~10-50 ms Versatz), bei Bedarf Position per Atomic aus der Engine.
+    pub fn position(&self) -> Option<Duration> {
+        self.started.lock().ok()?.map(|t| t.elapsed())
     }
 
     pub fn play(&self, path: PathBuf) {
@@ -221,7 +244,12 @@ struct Open {
     active: Arc<AtomicBool>,
 }
 
-fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration) {
+fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Arc<Mutex<Option<Instant>>>) {
+    let set = |t: Option<Instant>| {
+        if let Ok(mut s) = started.lock() {
+            *s = t;
+        }
+    };
     let mut collector = Collector::new();
     let handle: Handle = collector.handle();
     let mut out: Option<Open> = None;
@@ -239,7 +267,9 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration) {
                 if let Some(o) = &mut out {
                     match load(&path, o.rate) {
                         Ok(data) => {
-                            let _ = o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data))));
+                            if o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data)))).is_ok() {
+                                set(Some(Instant::now()));
+                            }
                         }
                         Err(e) => eprintln!("Laden: {e}"),
                     }
@@ -249,6 +279,7 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration) {
                 if let Some(o) = &mut out {
                     let _ = o.tx.push(Cmd::Stop);
                 }
+                set(None);
             }
             Err(RecvTimeoutError::Timeout) => {
                 if out.as_ref().is_some_and(|o| !o.active.load(Ordering::Relaxed)) {
@@ -458,5 +489,42 @@ mod tests {
         wait(&|| closed.load(Ordering::SeqCst) == 1);
         player.play(p);
         wait(&|| opened.load(Ordering::SeqCst) == 2);
+    }
+
+    #[test]
+    fn peaks_have_requested_length_and_follow_amplitude() {
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 4410);
+        let pk = peaks(&p, 50).unwrap();
+        assert_eq!(pk.len(), 50);
+        assert!(pk.iter().all(|v| (0.0..=1.0).contains(v)));
+        assert!(pk.iter().any(|v| *v > 0.1));
+        assert!(peaks(&dir.path().join("fehlt.wav"), 50).is_err());
+    }
+
+    #[test]
+    fn position_runs_while_playing_and_clears_on_stop() {
+        let player = Player::with_opener(
+            Box::new(|_rx, _active| Ok((Box::new(()), 44100))),
+            Duration::from_secs(5),
+        );
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 44100);
+        assert!(player.position().is_none());
+        player.play(p);
+        let wait = |cond: &dyn Fn() -> bool| {
+            for _ in 0..200 {
+                if cond() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("Zeitüberschreitung");
+        };
+        wait(&|| player.position().is_some());
+        player.stop();
+        wait(&|| player.position().is_none());
     }
 }

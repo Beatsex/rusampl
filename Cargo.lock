@@ -2714,6 +2714,7 @@ name = "rusampl"
 version = "0.1.0"
 dependencies = [
  "rusampl-core",
+ "rusqlite",
  "tauri",
  "tauri-build",
 ]
