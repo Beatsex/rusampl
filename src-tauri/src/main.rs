@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rusampl_core::{analysis, engine::{Player, Trim}, mark, scan};
+use rusampl_core::{analysis, engine::{Player, Trim}, kit, mark, scan};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -79,9 +79,68 @@ fn position(player: State<Player>) -> Option<u64> {
     player.position().map(|d| d.as_millis() as u64)
 }
 
+fn db_err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+fn kits(db: State<Db>) -> Result<Vec<(i64, String)>, String> {
+    kit::kits(&*db.lock().map_err(|e| e.to_string())?).map_err(db_err)
+}
+
+#[tauri::command]
+fn create_kit(db: State<Db>, name: String) -> Result<i64, String> {
+    kit::create_kit(&*db.lock().map_err(|e| e.to_string())?, &name).map_err(db_err)
+}
+
+#[tauri::command]
+fn rename_kit(db: State<Db>, kit: i64, name: String) -> Result<(), String> {
+    kit::rename_kit(&*db.lock().map_err(|e| e.to_string())?, kit, &name).map_err(db_err)
+}
+
+#[tauri::command]
+fn categories(db: State<Db>) -> Result<Vec<String>, String> {
+    kit::categories(&*db.lock().map_err(|e| e.to_string())?).map_err(db_err)
+}
+
+#[tauri::command]
+fn add_category(db: State<Db>, name: String) -> Result<(), String> {
+    kit::add_category(&*db.lock().map_err(|e| e.to_string())?, &name).map_err(db_err)
+}
+
+/// Zeile der Kit-Ansicht: (Eintrags-ID, Pfad, fehlend, Kategorie, Start, Ende, Gain linear).
+type EntryRow = (i64, String, bool, String, f32, f32, f32);
+
+#[tauri::command]
+fn kit_entries(db: State<Db>, kit: i64) -> Result<Vec<EntryRow>, String> {
+    let rows = kit::entries(&*db.lock().map_err(|e| e.to_string())?, kit).map_err(db_err)?;
+    Ok(rows.into_iter().map(|e| (e.id, e.path, e.missing, e.category, e.start, e.end, e.gain)).collect())
+}
+
+#[tauri::command]
+fn add_entry(db: State<Db>, kit: i64, path: String, category: String) -> Result<i64, String> {
+    kit::add_entry(&*db.lock().map_err(|e| e.to_string())?, kit, &path, &category).map_err(db_err)
+}
+
+#[tauri::command]
+fn set_entry(db: State<Db>, entry: i64, category: String, start: f32, end: f32, gain: f32) -> Result<(), String> {
+    kit::set_entry(&*db.lock().map_err(|e| e.to_string())?, entry, &category, start, end, gain).map_err(db_err)
+}
+
+#[tauri::command]
+fn remove_entry(db: State<Db>, entry: i64) -> Result<(), String> {
+    kit::remove_entry(&*db.lock().map_err(|e| e.to_string())?, entry).map_err(db_err)
+}
+
+/// Antippen eines Kit-Eintrags: legt sich über Laufendes (polyphon).
+#[tauri::command]
+fn tap(player: State<Player>, path: String, start: f32, end: f32, gain: f32) {
+    player.layer(PathBuf::from(path), Trim { start, end, gain });
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, set_bpm, set_key, peaks, play, stop, position])
+        .invoke_handler(tauri::generate_handler![list, set_favorite, add_tag, remove_tag, set_bpm, set_key, peaks, play, stop, position, kits, create_kit, rename_kit, categories, add_category, kit_entries, add_entry, set_entry, remove_entry, tap])
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

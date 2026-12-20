@@ -19,6 +19,17 @@
   #tags .chip button { background: none; border: 0; color: inherit; cursor: pointer; }
   #tags .file { font-style: italic; opacity: .7; }
   #wave { width: 100%; height: 120px; background: #111; display: block; cursor: ew-resize; }
+  #kitview { border-top: 1px solid #333; padding: 8px 12px; max-height: 40vh; overflow-y: auto; }
+  #kitview[hidden] { display: none; }
+  #kitbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  #pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .pad { background: #2a2a33; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .pad.missing { opacity: .6; border: 1px dashed #c55; }
+  .pad .hit { padding: 10px 6px; cursor: pointer; background: #3a5fcd; color: #fff; border: 0; border-radius: 4px; font: inherit; text-align: left; }
+  .pad.missing .hit { background: #55333a; cursor: not-allowed; }
+  .pad .hit.on { background: #ffb347; color: #000; }
+  .pad .row { display: flex; gap: 4px; align-items: center; font-size: 12px; }
+  .pad .row input[type=number] { width: 4.2em; }
 </style>
 </head>
 <body>
@@ -30,11 +41,24 @@
   <input id="bpmmax" type="number" placeholder="bis" min="1" max="999" style="width:4.5em">
   <input id="keyq" type="search" placeholder="Tonart" size="5">
   <label><input id="auto" type="checkbox" checked> Auto-Play</label>
+  <button id="kitbtn">Kits</button>
   <label>Gain <input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></label>
 </header>
 <ul id="list"></ul>
 <div id="tags"></div>
 <canvas id="wave"></canvas>
+<section id="kitview" hidden>
+  <div id="kitbar">
+    <select id="kitsel" aria-label="Kit"></select>
+    <input id="kitname" placeholder="Kit umbenennen ⏎" size="14">
+    <input id="newkit" placeholder="Neues Kit ⏎" size="12">
+    <select id="addcat" aria-label="Kategorie"></select>
+    <button id="addentry" title="Ausgewähltes Sample aus der Library hinzufügen">+ Sample</button>
+    <input id="newcat" placeholder="Neue Kategorie ⏎" size="14">
+    <span id="kiterr" style="color:#f77"></span>
+  </div>
+  <div id="pads"></div>
+</section>
 <script>
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
@@ -223,16 +247,117 @@ $('list').addEventListener('click', (e) => {
   else select(+li.dataset.i, $('auto').checked);
 });
 addEventListener('keydown', (e) => {
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+  const typing = e.target.closest('select, input, #kitview button, #kitbtn');
+  if (!typing && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
     e.preventDefault();
     select(Math.max(0, Math.min(rows.length - 1, sel + (e.key === 'ArrowDown' ? 1 : -1))), $('auto').checked);
-  } else if (e.key === 'Enter' && sel >= 0) {
+  } else if (!typing && e.key === 'Enter' && sel >= 0) {
     playSel();
   } else if (e.key === 'Escape') {
     invoke('stop');
   }
 });
 
+
+// ---- Kits ----
+const PAD_KEYS = '1234567890qwertyuiop';
+let kits = [], cats = [], entries = [], kit = null;
+const kerr = (e) => { $('kiterr').textContent = e ? String(e) : ''; };
+const kcall = (cmd, args) => invoke(cmd, args).then((r) => { kerr(''); return r; }, (e) => { kerr(e); throw e; });
+
+async function loadKits(keepKit = true) {
+  [kits, cats] = await Promise.all([invoke('kits'), invoke('categories')]);
+  if (!(keepKit && kits.some((k) => k[0] === kit))) kit = kits.length ? kits[0][0] : null;
+  $('kitsel').replaceChildren(...kits.map(([id, n]) => new Option(n, id, false, id === kit)));
+  $('kitname').value = kit === null ? '' : kits.find((k) => k[0] === kit)[1];
+  $('addcat').replaceChildren(...cats.map((c) => new Option(c, c)));
+  await loadEntries();
+}
+
+async function loadEntries() {
+  entries = kit === null ? [] : await invoke('kit_entries', { kit });
+  drawPads();
+}
+
+const tapPad = (i) => {
+  const e = entries[i];
+  if (!e || e[2]) return; // fehlende Samples klingen nicht
+  invoke('tap', { path: e[1], start: e[4], end: e[5], gain: e[6] });
+  const b = $('pads').children[i]?.querySelector('.hit');
+  if (b) { b.classList.add('on'); setTimeout(() => b.classList.remove('on'), 120); }
+};
+
+// Änderungen eines Eintrags: Kategorie, Trim (in %) und Gain (in dB) werden zusammen gespeichert.
+const saveEntry = (i, patch) => {
+  const e = { cat: entries[i][3], start: entries[i][4], end: entries[i][5], gain: entries[i][6], ...patch };
+  return kcall('set_entry', { entry: entries[i][0], category: e.cat, start: e.start, end: e.end, gain: e.gain })
+    .catch(() => {}).then(loadEntries);
+};
+
+function drawPads() {
+  $('pads').replaceChildren(...entries.map(([id, path, missing, cat, s, en, g], i) => {
+    const pad = document.createElement('div');
+    pad.className = 'pad' + (missing ? ' missing' : '');
+    const hit = document.createElement('button');
+    hit.className = 'hit';
+    hit.disabled = !!missing;
+    hit.textContent = `${PAD_KEYS[i] ? PAD_KEYS[i].toUpperCase() + ' · ' : ''}${name(path)}${missing ? ' (fehlt)' : ''}`;
+    hit.title = path;
+    hit.addEventListener('pointerdown', () => tapPad(i));
+    hit.addEventListener('keydown', (ev) => { if (ev.key === ' ' || ev.key === 'Enter') ev.preventDefault(); }); // Tasten antippen nur per Pad-Taste
+    const sel = document.createElement('select');
+    sel.replaceChildren(...cats.map((c) => new Option(c, c, false, c === cat)));
+    sel.onchange = () => saveEntry(i, { cat: sel.value });
+    const num = (v, patch) => {
+      const n = document.createElement('input');
+      n.type = 'number'; n.min = 0; n.max = 100; n.step = 1; n.value = Math.round(v * 100);
+      n.onchange = () => saveEntry(i, patch(Math.max(0, Math.min(100, +n.value || 0)) / 100));
+      return n;
+    };
+    const gain = document.createElement('input');
+    gain.type = 'range'; gain.min = -24; gain.max = 12; gain.step = 0.5;
+    gain.value = Math.round(20 * Math.log10(g || 1) * 2) / 2;
+    gain.title = 'Gain';
+    gain.onchange = () => saveEntry(i, { gain: 10 ** (+gain.value / 20) });
+    const del = document.createElement('button');
+    del.textContent = '×'; del.title = 'Eintrag entfernen';
+    del.onclick = () => kcall('remove_entry', { entry: id }).catch(() => {}).then(loadEntries);
+    const r1 = document.createElement('div'); r1.className = 'row'; r1.append(sel, del);
+    const r2 = document.createElement('div'); r2.className = 'row';
+    r2.append('Start %', num(s, (v) => ({ start: v })), 'Ende %', num(en, (v) => ({ end: v })));
+    const r3 = document.createElement('div'); r3.className = 'row'; r3.append('Gain', gain);
+    pad.append(hit, r1, r2, r3);
+    return pad;
+  }));
+}
+
+function enter(input, fn) {
+  input.addEventListener('keydown', async (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && input.value.trim()) { await fn(input.value).catch(() => {}); }
+  });
+}
+enter($('newkit'), async (v) => { kit = await kcall('create_kit', { name: v }); $('newkit').value = ''; await loadKits(); });
+enter($('kitname'), async (v) => { if (kit !== null) { await kcall('rename_kit', { kit, name: v }); await loadKits(); } });
+enter($('newcat'), async (v) => { await kcall('add_category', { name: v }); $('newcat').value = ''; await loadKits(); });
+$('kitsel').onchange = () => { kit = +$('kitsel').value; loadKits(); };
+$('addentry').onclick = async () => {
+  if (kit === null || sel < 0) return kerr('Kit und Sample wählen');
+  await kcall('add_entry', { kit, path: rows[sel][0], category: $('addcat').value }).catch(() => {});
+  await loadEntries();
+};
+$('kitbtn').onclick = () => {
+  const open = $('kitview').hidden;
+  $('kitview').hidden = !open;
+  if (open) loadKits();
+};
+// Pad-Tasten: nur bei offener Kit-Ansicht und nicht beim Tippen in Feldern; Halten löst nicht erneut aus.
+addEventListener('keydown', (e) => {
+  if ($('kitview').hidden || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.target.closest('input, select, textarea')) return;
+  const i = PAD_KEYS.indexOf(e.key.toLowerCase());
+  if (i >= 0 && i < entries.length) tapPad(i);
+});
 refresh();
 tick();
 </script>

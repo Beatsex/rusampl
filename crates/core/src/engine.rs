@@ -28,9 +28,15 @@ impl Default for Trim {
 }
 
 pub enum Cmd {
+    /// Ersetzt alles Laufende (monophones Vorhören).
     Play(Shared<Sample>, Trim),
+    /// Legt eine Stimme dazu (polyphones Antippen in der Kit-Ansicht).
+    Layer(Shared<Sample>, Trim),
     Stop,
 }
+
+/// Gleichzeitige Stimmen; ist die Grenze erreicht, fliegt die älteste raus.
+const MAX_VOICES: usize = 32;
 
 struct Voice {
     sample: Shared<Sample>,
@@ -42,55 +48,61 @@ struct Voice {
 /// Gehört dem Audio-Callback.
 pub struct Engine {
     rx: Consumer<Cmd>,
-    voice: Option<Voice>,
+    voices: Vec<Voice>,
     out_channels: usize,
     active: Arc<AtomicBool>,
 }
 
 impl Engine {
     pub fn new(rx: Consumer<Cmd>, out_channels: u16, active: Arc<AtomicBool>) -> Self {
-        Engine { rx, voice: None, out_channels: out_channels.max(1) as usize, active }
+        Engine { rx, voices: Vec::with_capacity(MAX_VOICES), out_channels: out_channels.max(1) as usize, active }
     }
 
     /// Füllt `out` (interleaved, `out_channels` Kanäle). Wird vom Callback aufgerufen.
     pub fn render(&mut self, out: &mut [f32]) {
         while let Ok(cmd) = self.rx.pop() {
-            // Das Zuweisen gibt die alte Voice ab: Shared-Drop reiht nur in den Collector ein.
-            self.voice = match cmd {
+            // Abgegebene Stimmen (clear, remove, retain) reihen nur in den Collector ein; die Kapazität ist reserviert.
+            match cmd {
                 Cmd::Play(sample, t) => {
-                    let frames = (sample.0.len() / 2) as f32;
-                    let at = |x: f32| (x.clamp(0.0, 1.0) * frames) as usize * 2;
-                    let (pos, end) = (at(t.start), at(t.end));
-                    Some(Voice { sample, pos, end: end.max(pos), gain: t.gain })
+                    self.voices.clear();
+                    self.push(sample, t);
                 }
-                Cmd::Stop => None,
-            };
+                Cmd::Layer(sample, t) => {
+                    if self.voices.len() == MAX_VOICES {
+                        self.voices.remove(0);
+                    }
+                    self.push(sample, t);
+                }
+                Cmd::Stop => self.voices.clear(),
+            }
         }
         out.fill(0.0);
-        let mut finished = false;
-        if let Some(v) = &mut self.voice {
+        // shortcut: Stimmen werden ohne Limiter addiert, viele laute Layer können übersteuern; bei Bedarf Soft-Clip.
+        for v in &mut self.voices {
             let data = &v.sample.0;
             for frame in out.chunks_exact_mut(self.out_channels) {
-                let Some(lr) = data.get(v.pos..v.pos + 2).filter(|_| v.pos < v.end) else {
-                    finished = true;
-                    break;
-                };
+                let Some(lr) = data.get(v.pos..v.pos + 2).filter(|_| v.pos < v.end) else { break };
                 v.pos += 2;
                 let (a, b) = (lr[0] * v.gain, lr[1] * v.gain);
                 match frame {
-                    [m] => *m = (a + b) * 0.5,
+                    [m] => *m += (a + b) * 0.5,
                     [l, r, ..] => {
-                        *l = a;
-                        *r = b;
+                        *l += a;
+                        *r += b;
                     }
                     [] => {}
                 }
             }
         }
-        if finished {
-            self.voice = None;
-        }
-        self.active.store(self.voice.is_some(), Ordering::Relaxed);
+        self.voices.retain(|v| v.pos < v.end);
+        self.active.store(!self.voices.is_empty(), Ordering::Relaxed);
+    }
+
+    fn push(&mut self, sample: Shared<Sample>, t: Trim) {
+        let frames = (sample.0.len() / 2) as f32;
+        let at = |x: f32| (x.clamp(0.0, 1.0) * frames) as usize * 2;
+        let (pos, end) = (at(t.start), at(t.end));
+        self.voices.push(Voice { sample, pos, end: end.max(pos), gain: t.gain });
     }
 }
 
@@ -209,7 +221,7 @@ fn open_cpal(rx: Consumer<Cmd>, active: Arc<AtomicBool>) -> Result<(Box<dyn Any>
 }
 
 enum Ctl {
-    Play(PathBuf, Trim),
+    Play(PathBuf, Trim, bool),
     Stop,
 }
 
@@ -246,7 +258,13 @@ impl Player {
     }
 
     pub fn play(&self, path: PathBuf, trim: Trim) {
-        let _ = self.tx.send(Ctl::Play(path, trim));
+        let _ = self.tx.send(Ctl::Play(path, trim, false));
+    }
+
+    /// Legt das Sample über das Laufende (Kit-Ansicht, polyphon).
+    // shortcut: dekodiert bei jedem Antippen neu (kurze One-Shots: wenige ms), bei Bedarf Decode-Cache.
+    pub fn layer(&self, path: PathBuf, trim: Trim) {
+        let _ = self.tx.send(Ctl::Play(path, trim, true));
     }
 
     pub fn stop(&self) {
@@ -278,7 +296,7 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
     let mut out: Option<Open> = None;
     loop {
         match rx.recv_timeout(idle) {
-            Ok(Ctl::Play(path, trim)) => {
+            Ok(Ctl::Play(path, trim, layer)) => {
                 if out.is_none() {
                     let (tx, cons) = RingBuffer::new(16);
                     let active = Arc::new(AtomicBool::new(false));
@@ -290,7 +308,9 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
                 if let Some(o) = &mut out {
                     match load(&path, o.rate) {
                         Ok(data) => {
-                            if o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data)), trim)).is_ok() {
+                            let s = Shared::new(&handle, Sample(data));
+                            let cmd = if layer { Cmd::Layer(s, trim) } else { Cmd::Play(s, trim) };
+                            if o.tx.push(cmd).is_ok() && !layer {
                                 set(Some(Instant::now()));
                             }
                         }
@@ -457,6 +477,51 @@ mod tests {
         assert_eq!(out, [0.25, -0.25]);
     }
 
+    fn layer(r: &mut Rig, frames: &[(f32, f32)], t: Trim) {
+        let data = frames.iter().flat_map(|&(l, r)| [l, r]).collect();
+        r.tx.push(Cmd::Layer(Shared::new(&r.collector.handle(), Sample(data)), t)).ok().unwrap();
+    }
+
+    #[test]
+    fn layers_overlap_and_end_independently() {
+        let mut r = rig(2);
+        layer(&mut r, &[(1.0, 1.0); 3], Trim::default());
+        let mut out = [0.0; 2];
+        r.engine.render(&mut out); // erste Stimme läuft schon
+        layer(&mut r, &[(0.5, 0.25); 1], Trim { gain: 2.0, ..Trim::default() });
+        let mut out = [0.0; 6];
+        r.engine.render(&mut out);
+        assert_eq!(out, [2.0, 1.5, 1.0, 1.0, 0.0, 0.0]);
+        assert!(!r.active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn play_replaces_layers_and_stop_clears_them() {
+        let mut r = rig(2);
+        layer(&mut r, &[(1.0, 1.0); 4], Trim::default());
+        layer(&mut r, &[(1.0, 1.0); 4], Trim::default());
+        r.play(&[(0.5, 0.5)]);
+        let mut out = [0.0; 4];
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.5, 0.5, 0.0, 0.0]);
+        layer(&mut r, &[(1.0, 1.0); 4], Trim::default());
+        r.tx.push(Cmd::Stop).ok().unwrap();
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.0; 4]);
+    }
+
+    #[test]
+    fn oldest_layer_is_dropped_at_the_voice_limit() {
+        let mut r = rig(2);
+        for i in 0..MAX_VOICES + 1 {
+            layer(&mut r, &[(1.0, 1.0); 2], Trim { gain: if i == 0 { 100.0 } else { 1.0 }, ..Trim::default() });
+            r.engine.render(&mut [0.0; 0]);
+        }
+        let mut out = [0.0; 2];
+        r.engine.render(&mut out);
+        assert_eq!(out, [MAX_VOICES as f32; 2]); // die laute erste Stimme ist weg
+    }
+
     #[test]
     fn inverted_or_out_of_range_trim_does_not_panic() {
         let mut r = rig(2);
@@ -483,6 +548,11 @@ mod tests {
         r.play(&[(2.0, 2.0); 3]); // Ersetzen: alte Voice wird im Callback abgegeben
         r.tx.push(Cmd::Stop).ok().unwrap();
         r.play(&[(3.0, 3.0); 2]);
+        for _ in 0..MAX_VOICES + 2 {
+            layer(&mut r, &[(0.1, 0.1); 100], Trim::default()); // inkl. Überlauf: älteste Stimme fliegt raus
+            r.engine.render(&mut out);
+        }
+        layer(&mut r, &[(0.1, 0.1); 100], Trim::default());
         let n = allocs(|| {
             for _ in 0..4 {
                 r.engine.render(&mut out); // inkl. Sample-Ende und Stille

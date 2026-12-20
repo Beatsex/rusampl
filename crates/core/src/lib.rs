@@ -1,6 +1,7 @@
 pub mod analysis;
 pub mod db;
 pub mod engine;
+pub mod kit;
 pub mod mark;
 pub mod scan;
 pub mod watch;

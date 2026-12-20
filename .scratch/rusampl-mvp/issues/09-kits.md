@@ -4,10 +4,10 @@
 
 **Blocked by:** 06
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Dasselbe Sample in zwei Kits mit unterschiedlichem Trim und Gain
-- [ ] Eigene Kategorien lassen sich anlegen
-- [ ] Polyphones Vorhören in der Kit-Ansicht, per Test der Engine abgesichert
-- [ ] Fehlende Samples bleiben als Kit-Eintrag sichtbar und markiert
-- [ ] Alles liegt nur in SQLite
+- [x] Dasselbe Sample in zwei Kits mit unterschiedlichem Trim und Gain
+- [x] Eigene Kategorien lassen sich anlegen
+- [x] Polyphones Vorhören in der Kit-Ansicht, per Test der Engine abgesichert
+- [x] Fehlende Samples bleiben als Kit-Eintrag sichtbar und markiert
+- [x] Alles liegt nur in SQLite

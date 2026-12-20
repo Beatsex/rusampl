@@ -46,6 +46,18 @@ ALTER TABLE sample ADD COLUMN key TEXT;
 ALTER TABLE sample ADD COLUMN bpm_manual INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sample ADD COLUMN key_manual INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sample ADD COLUMN analyzed INTEGER NOT NULL DEFAULT 0;
+"#,
+// Kits (09): Kategorie, Trim und Gain gehören zum Kit-Eintrag; Standardkategorien vorbelegt.
+r#"
+CREATE TABLE kit (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE category (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+INSERT INTO category(name) VALUES ('Kick'), ('Snare'), ('Hi-Hat'), ('Clap'), ('Percussion'), ('808'),
+    ('Bass'), ('Synth'), ('Loop'), ('FX'), ('Vocal');
+ALTER TABLE kit_entry ADD COLUMN kit_id INTEGER REFERENCES kit(id) ON DELETE CASCADE;
+ALTER TABLE kit_entry ADD COLUMN category TEXT NOT NULL DEFAULT '';
+ALTER TABLE kit_entry ADD COLUMN trim_start REAL NOT NULL DEFAULT 0;
+ALTER TABLE kit_entry ADD COLUMN trim_end REAL NOT NULL DEFAULT 1;
+ALTER TABLE kit_entry ADD COLUMN gain REAL NOT NULL DEFAULT 1;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
