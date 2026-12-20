@@ -122,7 +122,7 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
     }
     let id: i64 = tx.query_row(
         "INSERT INTO sample(path, hash, duration_ms, sample_rate, size, mtime) VALUES (?1, ?4, ?2, ?3, ?5, ?6)
-         ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, size = ?5, mtime = ?6, missing = 0
+         ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, size = ?5, mtime = ?6, missing = 0, analyzed = 0
          RETURNING id",
         params![path_s, duration_ms, sample_rate, hash, size, mtime],
         |r| r.get(0),
@@ -165,6 +165,11 @@ pub struct Entry {
     pub tags: Vec<String>,
     /// Tags aus der Datei, nur gelesen.
     pub file_tags: String,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    /// Manuell gesetzt (hat Vorrang vor der Erkennung).
+    pub bpm_manual: bool,
+    pub key_manual: bool,
 }
 
 /// Jedes Wort als Präfix-Phrase quoten, damit Sonderzeichen keine FTS-Syntax auslösen.
@@ -179,17 +184,32 @@ fn fts_query(query: &str) -> String {
 /// Library-Liste nach Pfad sortiert; leere Suche liefert alle Samples, sonst die Treffer.
 /// `favorites_only` und ein nicht leerer `tag` (eigener Tag, ohne Groß/Kleinschreibung) filtern zusätzlich.
 pub fn list(conn: &Connection, query: &str, favorites_only: bool, tag: &str) -> rusqlite::Result<Vec<Entry>> {
+    list_filtered(conn, query, favorites_only, tag, None, "")
+}
+
+/// Wie `list`, zusätzlich nach BPM-Bereich (inklusive) und Tonart (ohne Groß/Kleinschreibung, z. B. "Am").
+pub fn list_filtered(
+    conn: &Connection,
+    query: &str,
+    favorites_only: bool,
+    tag: &str,
+    bpm: Option<(f64, f64)>,
+    key: &str,
+) -> rusqlite::Result<Vec<Entry>> {
     let mut stmt = conn.prepare(
         "SELECT s.path, s.missing, s.duration_ms,
                 EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id),
                 (SELECT group_concat(name, char(31)) FROM (SELECT name FROM tag WHERE sample_id = s.id ORDER BY name)),
-                COALESCE((SELECT tags FROM sample_fts WHERE rowid = s.id), '')
+                COALESCE((SELECT tags FROM sample_fts WHERE rowid = s.id), ''),
+                s.bpm, s.key, s.bpm_manual, s.key_manual
          FROM sample s WHERE (?1 = '' OR s.id IN (SELECT rowid FROM sample_fts WHERE sample_fts MATCH ?1))
            AND (?2 = 0 OR EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id))
            AND (?3 = '' OR EXISTS(SELECT 1 FROM tag WHERE sample_id = s.id AND name = ?3))
+           AND (?4 IS NULL OR s.bpm BETWEEN ?4 AND ?5)
+           AND (?6 = '' OR s.key = ?6 COLLATE NOCASE)
          ORDER BY s.path",
     )?;
-    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim()], |r| {
+    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim()], |r| {
         let tags: Option<String> = r.get(4)?;
         Ok(Entry {
             path: r.get(0)?,
@@ -198,6 +218,10 @@ pub fn list(conn: &Connection, query: &str, favorites_only: bool, tag: &str) -> 
             favorite: r.get(3)?,
             tags: tags.map(|t| t.split('\u{1f}').map(String::from).collect()).unwrap_or_default(),
             file_tags: r.get(5)?,
+            bpm: r.get(6)?,
+            key: r.get(7)?,
+            bpm_manual: r.get(8)?,
+            key_manual: r.get(9)?,
         })
     })?;
     rows.collect()

@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Erkennung läuft in einem Hintergrund-Thread mit niedriger Priorität und blockiert UI und Audio nicht
-- [ ] Kurze One-Shots werden übersprungen
-- [ ] Manueller Wert hat Vorrang und ist als manuell markiert
-- [ ] Suche und Filter nach BPM und Tonart
+- [x] Erkennung läuft in einem Hintergrund-Thread mit niedriger Priorität und blockiert UI und Audio nicht
+- [x] Kurze One-Shots werden übersprungen
+- [x] Manueller Wert hat Vorrang und ist als manuell markiert
+- [x] Suche und Filter nach BPM und Tonart

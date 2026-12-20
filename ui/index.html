@@ -26,6 +26,9 @@
   <input id="q" type="search" placeholder="Suchen (Name, Pfad, Tags)" autofocus>
   <label><input id="favonly" type="checkbox"> Favoriten</label>
   <input id="tagq" type="search" placeholder="Tag-Filter" size="10">
+  <input id="bpmmin" type="number" placeholder="BPM von" min="1" max="999" style="width:5.5em">
+  <input id="bpmmax" type="number" placeholder="bis" min="1" max="999" style="width:4.5em">
+  <input id="keyq" type="search" placeholder="Tonart" size="5">
   <label><input id="auto" type="checkbox" checked> Auto-Play</label>
   <label>Gain <input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></label>
 </header>
@@ -47,10 +50,12 @@ const name = (p) => p.split(/[\\/]/).pop();
 async function refresh(keep = false) {
   const token0 = ++token;
   const keptPath = keep && sel >= 0 ? rows[sel][0] : null;
-  const r = await invoke('list', { query: $('q').value, favoritesOnly: $('favonly').checked, tag: $('tagq').value });
+  const r = await invoke('list', { query: $('q').value, favoritesOnly: $('favonly').checked, tag: $('tagq').value,
+    bpmMin: $('bpmmin').value === '' ? null : +$('bpmmin').value,
+    bpmMax: $('bpmmax').value === '' ? null : +$('bpmmax').value, key: $('keyq').value });
   if (token0 !== token) return;
   rows = r;
-  $('list').replaceChildren(...rows.map(([path, missing, ms, fav, tags], i) => {
+  $('list').replaceChildren(...rows.map(([path, missing, ms, fav, tags, , bpm, key, bpmM, keyM], i) => {
     const li = document.createElement('li');
     li.title = path;
     if (missing) li.className = 'missing';
@@ -67,7 +72,10 @@ async function refresh(keep = false) {
     chips.textContent = tags.join(' · ');
     const dur = document.createElement('span');
     dur.textContent = (ms ?? 0) / 1000 + ' s';
-    li.append(star, label, chips, dur);
+    const bk = document.createElement('span');
+    bk.textContent = [bpm && Math.round(bpm * 10) / 10 + (bpmM ? '*' : ''), key && key + (keyM ? '*' : '')].filter(Boolean).join(' · ');
+    bk.title = '* = manuell gesetzt';
+    li.append(star, label, chips, bk, dur);
     return li;
   }));
   sel = keptPath === null ? -1 : rows.findIndex((x) => x[0] === keptPath);
@@ -80,7 +88,7 @@ async function refresh(keep = false) {
 function drawTags() {
   const box = $('tags');
   if (sel < 0) return box.replaceChildren();
-  const [path, , , , tags, fileTags] = rows[sel];
+  const [path, , , , tags, fileTags, bpm, key] = rows[sel];
   const items = [];
   if (fileTags) {
     const f = document.createElement('span');
@@ -109,6 +117,17 @@ function drawTags() {
     }
   });
   items.push(inp);
+  // Manuelle BPM/Tonart; leer = zurück zur Erkennung.
+  const manual = (ph, val, size, cmd, field, conv) => {
+    const i = document.createElement('input');
+    i.placeholder = ph; i.value = val ?? ''; i.size = size;
+    i.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') mutate(cmd, { path, [field]: i.value.trim() === '' ? null : conv(i.value) });
+    });
+    return i;
+  };
+  items.push(manual('BPM ⏎', bpm, 6, 'set_bpm', 'bpm', Number), manual('Tonart ⏎', key, 6, 'set_key', 'key', String));
   box.replaceChildren(...items);
 }
 
@@ -195,6 +214,7 @@ async function tick() {
 
 $('q').addEventListener('input', () => refresh());
 $('tagq').addEventListener('input', () => refresh());
+for (const id of ['bpmmin', 'bpmmax', 'keyq']) $(id).addEventListener('input', () => refresh());
 $('favonly').addEventListener('change', () => refresh());
 $('list').addEventListener('click', (e) => {
   const li = e.target.closest('li');

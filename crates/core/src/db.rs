@@ -38,6 +38,14 @@ CREATE TABLE tag (
     name      TEXT NOT NULL COLLATE NOCASE,
     PRIMARY KEY (sample_id, name)
 );
+"#,
+// BPM und Tonart (08): erkannt oder manuell; manuelle Werte haben Vorrang und werden nie überschrieben.
+r#"
+ALTER TABLE sample ADD COLUMN bpm REAL;
+ALTER TABLE sample ADD COLUMN key TEXT;
+ALTER TABLE sample ADD COLUMN bpm_manual INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sample ADD COLUMN key_manual INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sample ADD COLUMN analyzed INTEGER NOT NULL DEFAULT 0;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
