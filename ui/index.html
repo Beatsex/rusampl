@@ -14,7 +14,10 @@
   input[type=checkbox] { accent-color: var(--acc); }
   /* Liquid Glass nur für die Funktionsebene (Kopfzeile, Navigation, Buttons); Inhalte bleiben solid. */
   body { background: radial-gradient(900px 500px at 15% -10%, rgba(96,205,255,.22), transparent 60%), radial-gradient(800px 500px at 100% 110%, rgba(255,179,71,.14), transparent 60%), var(--bg); }
-  header, nav { background: rgba(40,40,44,.38); backdrop-filter: blur(18px) saturate(180%); -webkit-backdrop-filter: blur(18px) saturate(180%); box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 8px 24px rgba(0,0,0,.25); }
+  /* Zahlen aus rustyfiles (rf-glass Look::regular, dunkel): Frost 10,35 px, Sättigung 2,25, Tönung rgb(20,20,24) 0,10, Dimmung 0,8, Rand-Licht von links oben. */
+  header, nav { background: rgba(20,20,24,.10); backdrop-filter: blur(10.35px) saturate(2.25) brightness(.8); -webkit-backdrop-filter: blur(10.35px) saturate(2.25) brightness(.8); box-shadow: inset 1.5px 1.5px 1px -1px rgba(255,255,255,.25), inset -1.5px -1.5px 1px -1px rgba(0,0,0,.2), 0 1.5px 8px rgba(0,0,0,.22); }
+  /* "Linse" (LensLook::regular): die Auswahl ist ein klares Stück Glas: Frost 4, heller 1,08, Tönung weiß 0,10. */
+  #list li.sel, .pad .hit { background: rgba(255,255,255,.10); backdrop-filter: blur(4px) brightness(1.08); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), inset 0 -1px 0 rgba(0,0,0,.2), 0 1.5px 8px rgba(0,0,0,.22); }
   header { margin: 8px 8px 0; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); }
   nav { margin: 8px 0 8px 8px; border-radius: 14px; border: 1px solid rgba(255,255,255,.12); }
   button { background: rgba(255,255,255,.08); backdrop-filter: blur(12px) saturate(160%); border: 1px solid rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
