@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use rusampl_core::{engine::Player, scan};
+use rusampl_core::{engine::{Player, Trim}, scan};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Manager, State};
@@ -23,8 +23,8 @@ fn peaks(path: String) -> Result<Vec<f32>, String> {
 }
 
 #[tauri::command]
-fn play(player: State<Player>, path: String) {
-    player.play(PathBuf::from(path));
+fn play(player: State<Player>, path: String, start: f32, end: f32, gain: f32) {
+    player.play(PathBuf::from(path), Trim { start, end, gain });
 }
 
 #[tauri::command]

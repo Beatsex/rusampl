@@ -12,14 +12,31 @@ use std::time::{Duration, Instant};
 /// Dekodiertes Sample: interleaved Stereo in der Samplerate des Ausgabegeräts.
 pub struct Sample(Vec<f32>);
 
+/// Vorhör-Ausschnitt: Start/Ende als Anteil der Datei (0..=1) und linearer Gain.
+/// Die Datei selbst bleibt unverändert.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trim {
+    pub start: f32,
+    pub end: f32,
+    pub gain: f32,
+}
+
+impl Default for Trim {
+    fn default() -> Self {
+        Trim { start: 0.0, end: 1.0, gain: 1.0 }
+    }
+}
+
 pub enum Cmd {
-    Play(Shared<Sample>),
+    Play(Shared<Sample>, Trim),
     Stop,
 }
 
 struct Voice {
     sample: Shared<Sample>,
     pos: usize,
+    end: usize,
+    gain: f32,
 }
 
 /// Gehört dem Audio-Callback.
@@ -40,7 +57,12 @@ impl Engine {
         while let Ok(cmd) = self.rx.pop() {
             // Das Zuweisen gibt die alte Voice ab: Shared-Drop reiht nur in den Collector ein.
             self.voice = match cmd {
-                Cmd::Play(sample) => Some(Voice { sample, pos: 0 }),
+                Cmd::Play(sample, t) => {
+                    let frames = (sample.0.len() / 2) as f32;
+                    let at = |x: f32| (x.clamp(0.0, 1.0) * frames) as usize * 2;
+                    let (pos, end) = (at(t.start), at(t.end));
+                    Some(Voice { sample, pos, end: end.max(pos), gain: t.gain })
+                }
                 Cmd::Stop => None,
             };
         }
@@ -49,16 +71,17 @@ impl Engine {
         if let Some(v) = &mut self.voice {
             let data = &v.sample.0;
             for frame in out.chunks_exact_mut(self.out_channels) {
-                let Some(lr) = data.get(v.pos..v.pos + 2) else {
+                let Some(lr) = data.get(v.pos..v.pos + 2).filter(|_| v.pos < v.end) else {
                     finished = true;
                     break;
                 };
                 v.pos += 2;
+                let (a, b) = (lr[0] * v.gain, lr[1] * v.gain);
                 match frame {
-                    [m] => *m = (lr[0] + lr[1]) * 0.5,
+                    [m] => *m = (a + b) * 0.5,
                     [l, r, ..] => {
-                        *l = lr[0];
-                        *r = lr[1];
+                        *l = a;
+                        *r = b;
                     }
                     [] => {}
                 }
@@ -186,7 +209,7 @@ fn open_cpal(rx: Consumer<Cmd>, active: Arc<AtomicBool>) -> Result<(Box<dyn Any>
 }
 
 enum Ctl {
-    Play(PathBuf),
+    Play(PathBuf, Trim),
     Stop,
 }
 
@@ -222,8 +245,8 @@ impl Player {
         self.started.lock().ok()?.map(|t| t.elapsed())
     }
 
-    pub fn play(&self, path: PathBuf) {
-        let _ = self.tx.send(Ctl::Play(path));
+    pub fn play(&self, path: PathBuf, trim: Trim) {
+        let _ = self.tx.send(Ctl::Play(path, trim));
     }
 
     pub fn stop(&self) {
@@ -255,7 +278,7 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
     let mut out: Option<Open> = None;
     loop {
         match rx.recv_timeout(idle) {
-            Ok(Ctl::Play(path)) => {
+            Ok(Ctl::Play(path, trim)) => {
                 if out.is_none() {
                     let (tx, cons) = RingBuffer::new(16);
                     let active = Arc::new(AtomicBool::new(false));
@@ -267,7 +290,7 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
                 if let Some(o) = &mut out {
                     match load(&path, o.rate) {
                         Ok(data) => {
-                            if o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data)))).is_ok() {
+                            if o.tx.push(Cmd::Play(Shared::new(&handle, Sample(data)), trim)).is_ok() {
                                 set(Some(Instant::now()));
                             }
                         }
@@ -348,8 +371,11 @@ mod tests {
     }
     impl Rig {
         fn play(&mut self, frames: &[(f32, f32)]) {
+            self.play_trimmed(frames, Trim::default());
+        }
+        fn play_trimmed(&mut self, frames: &[(f32, f32)], t: Trim) {
             let data = frames.iter().flat_map(|&(l, r)| [l, r]).collect();
-            self.tx.push(Cmd::Play(Shared::new(&self.collector.handle(), Sample(data)))).ok().unwrap();
+            self.tx.push(Cmd::Play(Shared::new(&self.collector.handle(), Sample(data)), t)).ok().unwrap();
         }
     }
 
@@ -412,6 +438,38 @@ mod tests {
     }
 
     #[test]
+    fn trim_limits_playback_to_the_range() {
+        let mut r = rig(2);
+        let f: Vec<_> = (1..=10).map(|i| (i as f32, i as f32)).collect();
+        r.play_trimmed(&f, Trim { start: 0.2, end: 0.5, gain: 1.0 });
+        let mut out = [9.0; 10];
+        r.engine.render(&mut out);
+        assert_eq!(out, [3.0, 3.0, 4.0, 4.0, 5.0, 5.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(!r.active.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn gain_scales_output() {
+        let mut r = rig(2);
+        r.play_trimmed(&[(0.5, -0.5)], Trim { gain: 0.5, ..Trim::default() });
+        let mut out = [0.0; 2];
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.25, -0.25]);
+    }
+
+    #[test]
+    fn inverted_or_out_of_range_trim_does_not_panic() {
+        let mut r = rig(2);
+        r.play_trimmed(&[(1.0, 1.0); 4], Trim { start: 0.8, end: 0.2, gain: 1.0 });
+        let mut out = [9.0; 4];
+        r.engine.render(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        r.play_trimmed(&[(1.0, 1.0); 4], Trim { start: -1.0, end: 5.0, gain: 1.0 });
+        r.engine.render(&mut out);
+        assert_eq!(out, [1.0; 4]);
+    }
+
+    #[test]
     fn guard_detects_allocation() {
         assert!(allocs(|| drop(std::hint::black_box(vec![1u8; 16]))) > 0);
     }
@@ -419,7 +477,7 @@ mod tests {
     #[test]
     fn render_does_not_allocate() {
         let mut r = rig(2);
-        r.play(&[(1.0, 1.0); 5]);
+        r.play_trimmed(&[(1.0, 1.0); 5], Trim { start: 0.2, end: 1.0, gain: 0.5 });
         let mut out = [0.0; 4];
         r.engine.render(&mut out); // Voice erstellen und mitten im Sample sein
         r.play(&[(2.0, 2.0); 3]); // Ersetzen: alte Voice wird im Callback abgegeben
@@ -484,10 +542,10 @@ mod tests {
             }
             panic!("Zeitüberschreitung");
         };
-        player.play(p.clone());
+        player.play(p.clone(), Trim::default());
         wait(&|| opened.load(Ordering::SeqCst) == 1);
         wait(&|| closed.load(Ordering::SeqCst) == 1);
-        player.play(p);
+        player.play(p, Trim::default());
         wait(&|| opened.load(Ordering::SeqCst) == 2);
     }
 
@@ -513,8 +571,8 @@ mod tests {
         let p = dir.path().join("a.wav");
         write_wav(&p, 44100, 44100);
         assert!(player.position().is_none());
-        player.play(p);
-        let wait = |cond: &dyn Fn() -> bool| {
+        player.play(p, Trim::default());
+        let wait =|cond: &dyn Fn() -> bool| {
             for _ in 0..200 {
                 if cond() {
                     return;

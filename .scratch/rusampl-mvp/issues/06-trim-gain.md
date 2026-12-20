@@ -4,8 +4,8 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Trim und Gain ändern die Wiedergabe hörbar
-- [ ] Engine-Render-Test prüft Trim und Gain
-- [ ] Original bleibt unverändert
+- [x] Trim und Gain ändern die Wiedergabe hörbar
+- [x] Engine-Render-Test prüft Trim und Gain
+- [x] Original bleibt unverändert

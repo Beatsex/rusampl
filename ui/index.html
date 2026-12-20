@@ -11,13 +11,14 @@
   #list li { padding: 4px 12px; cursor: pointer; display: flex; justify-content: space-between; }
   #list li.sel { background: #3a5fcd; color: #fff; }
   #list li.missing { opacity: .5; text-decoration: line-through; }
-  #wave { width: 100%; height: 120px; background: #111; display: block; }
+  #wave { width: 100%; height: 120px; background: #111; display: block; cursor: ew-resize; }
 </style>
 </head>
 <body>
 <header>
   <input id="q" type="search" placeholder="Suchen (Name, Pfad, Tags)" autofocus>
   <label><input id="auto" type="checkbox" checked> Auto-Play</label>
+  <label>Gain <input id="gain" type="range" min="-24" max="12" step="0.5" value="0"> <output id="gainv">0 dB</output></label>
 </header>
 <ul id="list"></ul>
 <canvas id="wave"></canvas>
@@ -25,6 +26,10 @@
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 let rows = [], sel = -1, peaks = [], durMs = 0, token = 0;
+// Trim (Anteil der Datei) und Gain gelten nur für das Vorhören; die Datei bleibt unverändert.
+let trim = { start: 0, end: 1 }, drag = null;
+const gainLin = () => 10 ** (+$('gain').value / 20);
+const playSel = () => invoke('play', { path: rows[sel][0], start: trim.start, end: trim.end, gain: gainLin() });
 
 const name = (p) => p.split(/[\\/]/).pop();
 
@@ -55,8 +60,9 @@ async function select(i, play) {
   durMs = ms ?? 0;
   const mine = token;
   peaks = [];
+  trim = { start: 0, end: 1 };
   draw(null);
-  invoke(play && !missing ? 'play' : 'stop', { path });
+  if (play && !missing) playSel(); else invoke('stop');
   if (missing) return;
   const pk = await invoke('peaks', { path }).catch(() => []);
   if (sel === i && mine === token) peaks = pk;
@@ -71,11 +77,45 @@ function draw(posMs) {
     const x = (k / peaks.length) * w, bar = Math.max(1, p * h);
     g.fillRect(x, (h - bar) / 2, Math.max(1, w / peaks.length), bar);
   });
-  if (posMs != null && durMs > 0 && posMs <= durMs) {
+  g.fillStyle = 'rgba(0,0,0,.6)';
+  g.fillRect(0, 0, trim.start * w, h);
+  g.fillRect(trim.end * w, 0, w - trim.end * w, h);
+  g.fillStyle = '#ffb347';
+  g.fillRect(trim.start * w, 0, dpr * 2, h);
+  g.fillRect(trim.end * w - dpr * 2, 0, dpr * 2, h);
+  // Position zählt ab dem Trim-Start; hinter dem Trim-Ende steht der Playhead nicht mehr.
+  const at = durMs > 0 && posMs != null ? trim.start + posMs / durMs : null;
+  if (at != null && at <= trim.end) {
     g.fillStyle = '#fff';
-    g.fillRect(Math.min(posMs / durMs, 1) * w, 0, dpr, h);
+    g.fillRect(at * w, 0, dpr, h);
   }
 }
+
+// Ziehen: der nähere Griff folgt der Maus; beim Loslassen klingt der neue Ausschnitt.
+const frac = (e) => Math.max(0, Math.min(1, e.offsetX / $('wave').clientWidth));
+$('wave').addEventListener('pointerdown', (e) => {
+  if (sel < 0) return;
+  const x = frac(e);
+  drag = Math.abs(x - trim.start) <= Math.abs(x - trim.end) ? 'start' : 'end';
+  $('wave').setPointerCapture(e.pointerId);
+  trim[drag] = x;
+});
+$('wave').addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const x = frac(e);
+  if (drag === 'start') trim.start = Math.min(x, trim.end);
+  else trim.end = Math.max(x, trim.start);
+});
+$('wave').addEventListener('pointerup', () => {
+  if (drag && sel >= 0 && !rows[sel][1] && $('auto').checked) playSel();
+  drag = null;
+});
+$('gain').addEventListener('input', () => {
+  $('gainv').textContent = $('gain').value + ' dB';
+});
+$('gain').addEventListener('change', () => {
+  if (sel >= 0 && !rows[sel][1] && $('auto').checked) playSel();
+});
 
 // Der Playhead fragt die Position im Backend ab; ohne laufendes Sample steht er nicht.
 async function tick() {
@@ -93,7 +133,7 @@ addEventListener('keydown', (e) => {
     e.preventDefault();
     select(Math.max(0, Math.min(rows.length - 1, sel + (e.key === 'ArrowDown' ? 1 : -1))), $('auto').checked);
   } else if (e.key === 'Enter' && sel >= 0) {
-    invoke('play', { path: rows[sel][0] });
+    playSel();
   } else if (e.key === 'Escape') {
     invoke('stop');
   }
