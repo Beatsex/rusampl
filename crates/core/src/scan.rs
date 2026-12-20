@@ -75,12 +75,20 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
     let tx = conn.transaction()?;
     // Wiedererkennung (ADR-0001): neuer Pfad + Hash eines fehlenden Samples -> dessen Zeile (und damit
     // Favoriten, Tags, Kit-Einträge) zieht auf den neuen Pfad um.
-    tx.execute(
-        "UPDATE sample SET path = ?1, missing = 0
-         WHERE id = (SELECT id FROM sample WHERE missing = 1 AND hash = ?2 LIMIT 1)
-           AND NOT EXISTS (SELECT 1 FROM sample WHERE path = ?1)",
-        params![path_s, hash],
-    )?;
+    // Bei mehreren Kandidaten (Duplikate) gewinnt der mit gleichem Dateinamen, sonst die kleinste id.
+    let known: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sample WHERE path = ?1)", [&path_s], |r| r.get(0))?;
+    if !known {
+        let candidates: Vec<(i64, String)> = {
+            let mut stmt = tx.prepare("SELECT id, path FROM sample WHERE missing = 1 AND hash = ?1 ORDER BY id")?;
+            let rows = stmt.query_map([&hash], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let same_name = |p: &str| Path::new(p).file_name() == path.file_name();
+        let pick = candidates.iter().find(|(_, p)| same_name(p)).or(candidates.first());
+        if let Some((old_id, _)) = pick {
+            tx.execute("UPDATE sample SET path = ?1, missing = 0 WHERE id = ?2", params![path_s, old_id])?;
+        }
+    }
     let id: i64 = tx.query_row(
         "INSERT INTO sample(path, hash, duration_ms, sample_rate) VALUES (?1, ?4, ?2, ?3)
          ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, missing = 0

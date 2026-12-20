@@ -5,17 +5,37 @@ use rusqlite::{params, Connection};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::time::Duration;
 
+fn trim_sep(s: &str) -> &str {
+    s.trim_end_matches(['/', '\\'])
+}
+
 /// Übernimmt geänderte Pfade in den Index, ohne Voll-Rescan.
 /// Erst verschwundene Pfade (-> fehlend), dann vorhandene: so findet eine Umbenennung
 /// ihr fehlendes Sample per Hash wieder.
 pub fn apply_changes(conn: &mut Connection, paths: &[PathBuf]) -> rusqlite::Result<()> {
-    let (present, gone): (Vec<_>, Vec<_>) = paths.iter().partition(|p| p.exists());
+    let sep = MAIN_SEPARATOR.to_string();
+    // Nur Pfade unter registrierten Library-Ordnern (nach `remove_folder` kommen noch Events).
+    let mut tracked = Vec::new();
+    for p in paths {
+        let s = p.to_string_lossy();
+        let s = trim_sep(&s);
+        if conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_folder WHERE ?1 = rtrim(path, '\\/')
+               OR substr(?1, 1, length(rtrim(path, '\\/')) + 1) = rtrim(path, '\\/') || ?2)",
+            params![s, sep],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tracked.push(p);
+        }
+    }
+    let (present, gone): (Vec<_>, Vec<_>) = tracked.into_iter().partition(|p| p.exists());
     for p in gone {
         // Datei oder ganzer Ordner (Präfix mit Trenner).
+        let s = p.to_string_lossy();
         conn.execute(
             "UPDATE sample SET missing = 1
              WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || ?2",
-            params![p.to_string_lossy(), MAIN_SEPARATOR.to_string()],
+            params![trim_sep(&s), sep],
         )?;
     }
     for p in present {
@@ -31,7 +51,8 @@ pub fn apply_changes(conn: &mut Connection, paths: &[PathBuf]) -> rusqlite::Resu
 /// Entfernt einen Ordner aus der Library. Samples in Kits oder Favoriten bleiben (fehlend),
 /// alle anderen werden gelöscht; Dateien auf der Platte werden nicht angefasst.
 pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()> {
-    let root_s = root.to_string_lossy();
+    let root_cow = root.to_string_lossy();
+    let root_s = trim_sep(&root_cow).to_string();
     let sep = MAIN_SEPARATOR.to_string();
     let under = "substr(path, 1, length(?1) + 1) = ?1 || ?2";
     let tx = conn.transaction()?;
@@ -53,7 +74,7 @@ pub fn remove_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<()>
         &format!("UPDATE sample SET missing = 1 WHERE {under}"),
         params![root_s, sep],
     )?;
-    tx.execute("DELETE FROM library_folder WHERE path = ?1", [root_s])?;
+    tx.execute("DELETE FROM library_folder WHERE rtrim(path, '\\/') = ?1", [&root_s])?;
     tx.commit()
 }
 
@@ -167,6 +188,41 @@ mod tests {
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM library_folder"), 0);
         assert!(crate::scan::search(&conn, "plain").unwrap().is_empty());
         assert!(dir.path().join("plain.wav").exists());
+    }
+
+    #[test]
+    fn duplicates_relink_by_file_name_and_trailing_separator_is_ok() {
+        let dir = temp_dir();
+        let old = dir.path().join("pack");
+        std::fs::create_dir(&old).unwrap();
+        write_wav(&old.join("a.wav"), 44100, 4410);
+        write_wav(&old.join("b.wav"), 44100, 4410); // identischer Inhalt
+        let mut conn = db::open_in_memory().unwrap();
+        // Wurzel mit abschließendem Trenner, wie aus einem Ordnerdialog
+        scan_folder(&mut conn, Path::new(&format!("{}{}", dir.path().display(), MAIN_SEPARATOR))).unwrap();
+        let id_b = count(&conn, "SELECT id FROM sample WHERE path LIKE '%b.wav'");
+
+        let new = dir.path().join("pack2");
+        std::fs::rename(&old, &new).unwrap();
+        apply_changes(&mut conn, &[old, new.clone()]).unwrap();
+
+        let p: String = conn.query_row("SELECT path FROM sample WHERE id = ?1", [id_b], |r| r.get(0)).unwrap();
+        assert_eq!(p, new.join("b.wav").to_string_lossy());
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample WHERE missing = 1"), 0);
+    }
+
+    #[test]
+    fn events_after_remove_folder_are_ignored() {
+        let dir = temp_dir();
+        write_wav(&dir.path().join("a.wav"), 44100, 4410);
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        remove_folder(&mut conn, dir.path()).unwrap();
+
+        let b = dir.path().join("b.wav");
+        write_wav(&b, 22050, 2205);
+        apply_changes(&mut conn, &[b]).unwrap();
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample"), 0);
     }
 
     #[test]
