@@ -1,0 +1,196 @@
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::tag::Accessor;
+use rusqlite::{params, Connection};
+use std::path::Path;
+
+const AUDIO_EXT: &[&str] = &["wav", "flac", "mp3", "ogg", "aif", "aiff"];
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ScanReport {
+    pub indexed: usize,
+    /// Audiodateien, die sich nicht lesen ließen.
+    pub failed: usize,
+}
+
+/// Scannt `root` rekursiv und indexiert Audiodateien. Originale werden nur gelesen.
+pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanReport> {
+    conn.execute(
+        "INSERT OR IGNORE INTO library_folder(path) VALUES (?1)",
+        [root.to_string_lossy()],
+    )?;
+    let mut report = ScanReport::default();
+    index_tree(conn, root, &mut report)?;
+    Ok(report)
+}
+
+/// Indexiert alle Audiodateien unter `root` (ohne den Ordner zu registrieren).
+pub(crate) fn index_tree(conn: &mut Connection, root: &Path, report: &mut ScanReport) -> rusqlite::Result<()> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        // Unlesbare Ordner überspringen statt den Scan abzubrechen.
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if is_audio(&path) {
+                match index_file(conn, &path) {
+                    Ok(true) => report.indexed += 1,
+                    Ok(false) => report.failed += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| AUDIO_EXT.iter().any(|a| e.eq_ignore_ascii_case(a)))
+}
+
+/// `Ok(false)`: Datei defekt, nichts indexiert. `Err`: Datenbankfehler.
+pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result<bool> {
+    let Ok(tagged) = lofty::read_from_path(path) else { return Ok(false) };
+    let props = tagged.properties();
+    let duration_ms = props.duration().as_millis() as i64;
+    let sample_rate = props.sample_rate().map(i64::from);
+    let tags = tagged
+        .primary_tag()
+        .or_else(|| tagged.first_tag())
+        .map(|t| {
+            [t.title(), t.artist(), t.album(), t.genre(), t.comment()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let Ok(hash) = hash_file(path) else { return Ok(false) };
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let path_s = path.to_string_lossy();
+
+    let tx = conn.transaction()?;
+    // Wiedererkennung (ADR-0001): neuer Pfad + Hash eines fehlenden Samples -> dessen Zeile (und damit
+    // Favoriten, Tags, Kit-Einträge) zieht auf den neuen Pfad um.
+    tx.execute(
+        "UPDATE sample SET path = ?1, missing = 0
+         WHERE id = (SELECT id FROM sample WHERE missing = 1 AND hash = ?2 LIMIT 1)
+           AND NOT EXISTS (SELECT 1 FROM sample WHERE path = ?1)",
+        params![path_s, hash],
+    )?;
+    let id: i64 = tx.query_row(
+        "INSERT INTO sample(path, hash, duration_ms, sample_rate) VALUES (?1, ?4, ?2, ?3)
+         ON CONFLICT(path) DO UPDATE SET hash = ?4, duration_ms = ?2, sample_rate = ?3, missing = 0
+         RETURNING id",
+        params![path_s, duration_ms, sample_rate, hash],
+        |r| r.get(0),
+    )?;
+    tx.execute("DELETE FROM sample_fts WHERE rowid = ?1", [id])?;
+    tx.execute(
+        "INSERT INTO sample_fts(rowid, name, path, tags) VALUES (?1, ?2, ?3, ?4)",
+        params![id, name, path_s, tags],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Inhalts-Hash nur zur Wiedererkennung (FNV-1a, 64 Bit, hex).
+// shortcut: 64 Bit, nicht kryptografisch; bei Kollisionen auf blake3 wechseln.
+fn hash_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            return Ok(format!("{h:016x}"));
+        }
+        for b in &buf[..n] {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+/// Volltextsuche über Name, Pfad und Tags; liefert Pfade.
+pub fn search(conn: &Connection, query: &str) -> rusqlite::Result<Vec<String>> {
+    // Jedes Wort als Präfix-Phrase quoten, damit Sonderzeichen keine FTS-Syntax auslösen.
+    let q = query
+        .split_whitespace()
+        .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT s.path FROM sample_fts f JOIN sample s ON s.id = f.rowid
+         WHERE sample_fts MATCH ?1 ORDER BY s.path",
+    )?;
+    let rows = stmt.query_map([q], |r| r.get(0))?;
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{db, testutil::{temp_dir, write_wav}};
+    use lofty::config::WriteOptions;
+    use lofty::tag::{Tag, TagType};
+
+    #[test]
+    fn scans_recursively_skips_non_audio_and_broken_files() {
+        let dir = temp_dir();
+        let sub = dir.path().join("drums").join("kicks");
+        std::fs::create_dir_all(&sub).unwrap();
+        write_wav(&dir.path().join("a.wav"), 44100, 4410);
+        write_wav(&sub.join("Deep Kick.WAV"), 48000, 48000);
+        std::fs::write(dir.path().join("notes.txt"), "hi").unwrap();
+        std::fs::write(dir.path().join("broken.flac"), "not audio").unwrap();
+
+        let mut conn = db::open_in_memory().unwrap();
+        let report = scan_folder(&mut conn, dir.path()).unwrap();
+        assert_eq!(report, ScanReport { indexed: 2, failed: 1 });
+
+        let (ms, sr): (i64, i64) = conn
+            .query_row(
+                "SELECT duration_ms, sample_rate FROM sample WHERE path LIKE '%Deep Kick.WAV'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((ms, sr), (1000, 48000));
+
+        // Name, Pfadsegment, Präfix
+        assert_eq!(search(&conn, "deep").unwrap().len(), 1);
+        assert_eq!(search(&conn, "kicks").unwrap().len(), 1);
+        assert_eq!(search(&conn, "wav").unwrap().len(), 2);
+        assert!(search(&conn, "\"(").unwrap().is_empty());
+
+        // Rescan erzeugt keine Duplikate
+        scan_folder(&mut conn, dir.path()).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM sample", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn finds_by_tag_and_leaves_original_untouched() {
+        let dir = temp_dir();
+        let p = dir.path().join("x.wav");
+        write_wav(&p, 44100, 4410);
+        let mut tagged = lofty::read_from_path(&p).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_genre("Techno".into());
+        tagged.insert_tag(tag);
+        tagged.save_to_path(&p, WriteOptions::default()).unwrap();
+        let before = std::fs::read(&p).unwrap();
+
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        assert_eq!(search(&conn, "techno").unwrap().len(), 1);
+        assert_eq!(std::fs::read(&p).unwrap(), before);
+    }
+}

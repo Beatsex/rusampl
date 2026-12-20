@@ -1,0 +1,86 @@
+use rusqlite::Connection;
+use std::path::Path;
+
+/// Migrationen in Reihenfolge; Index + 1 = `user_version` nach Anwendung.
+const MIGRATIONS: &[&str] = &[r#"
+CREATE TABLE library_folder (
+    id   INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE
+);
+CREATE TABLE sample (
+    id       INTEGER PRIMARY KEY,
+    path     TEXT NOT NULL UNIQUE,
+    hash     TEXT,
+    missing  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX sample_hash ON sample(hash);
+-- rowid = sample.id; name/path/tags für die Volltextsuche
+CREATE VIRTUAL TABLE sample_fts USING fts5(name, path, tags);
+"#,
+r#"
+ALTER TABLE sample ADD COLUMN duration_ms INTEGER;
+ALTER TABLE sample ADD COLUMN sample_rate INTEGER;
+"#,
+// Verweise auf Samples; Favoriten (07) und Kits (09) bauen darauf auf.
+r#"
+CREATE TABLE favorite (sample_id INTEGER PRIMARY KEY REFERENCES sample(id));
+CREATE TABLE kit_entry (id INTEGER PRIMARY KEY, sample_id INTEGER NOT NULL REFERENCES sample(id));
+"#];
+
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    init(Connection::open(path)?)
+}
+
+pub fn open_in_memory() -> rusqlite::Result<Connection> {
+    init(Connection::open_in_memory()?)
+}
+
+fn init(mut conn: Connection) -> rusqlite::Result<Connection> {
+    // journal_mode liefert eine Zeile zurück, daher query_row.
+    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let current: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    #[test]
+    fn opens_in_wal_mode_with_fts5() {
+        let dir = temp_dir();
+        let conn = open(&dir.path().join("lib.db")).unwrap();
+        let mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+        assert_eq!(mode, "wal");
+
+        conn.execute("INSERT INTO sample_fts(rowid, name, path, tags) VALUES (1, 'kick', '/a/kick.wav', 'drum')", [])
+            .unwrap();
+        let id: i64 = conn
+            .query_row("SELECT rowid FROM sample_fts WHERE sample_fts MATCH 'drum'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn reopening_keeps_schema_and_data() {
+        let dir = temp_dir();
+        let p = dir.path().join("lib.db");
+        open(&p).unwrap().execute("INSERT INTO library_folder(path) VALUES ('/x')", []).unwrap();
+        let conn = open(&p).unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM library_folder", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+    }
+}

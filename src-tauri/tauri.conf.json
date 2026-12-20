@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "rusampl",
+  "version": "0.1.0",
+  "identifier": "app.rusampl",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "windows": [{ "title": "rusampl", "width": 1100, "height": 700 }],
+    "security": { "csp": null }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.ico", "icons/icon.png"] }
+}

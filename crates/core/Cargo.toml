@@ -1,0 +1,20 @@
+[package]
+name = "rusampl-core"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Hilfen für Tests in anderen Crates: temporäre Ordner, Mini-WAVs.
+testutil = ["dep:hound", "dep:tempfile"]
+
+[dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+hound = { version = "3.5", optional = true }
+tempfile = { version = "3", optional = true }
+lofty = "0.26.0"
+notify = "8"
+notify-debouncer-mini = "0.6"
+
+[dev-dependencies]
+hound = "3.5"
+tempfile = "3"
