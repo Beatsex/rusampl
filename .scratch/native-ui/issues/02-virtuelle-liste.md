@@ -4,9 +4,9 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Nur sichtbare Zeilen werden gebaut; Zeile-0-Messaufruf bekommt eine Attrappe
-- [ ] Laden läuft nie auf dem UI-Thread; Ergebnisse kommen in Häppchen (~500)
-- [ ] Ein neuer Ladevorgang verwirft Ergebnisse der alten Generation
-- [ ] Test: Häppchen einer alten Generation ändern die Liste nicht
+- [x] Nur sichtbare Zeilen werden gebaut; Zeile-0-Messaufruf bekommt eine Attrappe
+- [x] Laden läuft nie auf dem UI-Thread; Ergebnisse kommen in Häppchen (~500)
+- [x] Ein neuer Ladevorgang verwirft Ergebnisse der alten Generation
+- [x] Test: Häppchen einer alten Generation ändern die Liste nicht

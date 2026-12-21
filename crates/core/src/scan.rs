@@ -196,6 +196,24 @@ pub fn list_filtered(
     bpm: Option<(f64, f64)>,
     key: &str,
 ) -> rusqlite::Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, |e| {
+        out.push(e);
+        true
+    })?;
+    Ok(out)
+}
+
+/// Liest die Treffer zeilenweise; `on_entry` liefert `false`, um abzubrechen.
+fn for_each_entry(
+    conn: &Connection,
+    query: &str,
+    favorites_only: bool,
+    tag: &str,
+    bpm: Option<(f64, f64)>,
+    key: &str,
+    mut on_entry: impl FnMut(Entry) -> bool,
+) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
         "SELECT s.path, s.missing, s.duration_ms,
                 EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id),
@@ -224,7 +242,35 @@ pub fn list_filtered(
             key_manual: r.get(9)?,
         })
     })?;
-    rows.collect()
+    for row in rows {
+        if !on_entry(row?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Wie `list`, aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
+pub fn list_batched(
+    conn: &Connection,
+    query: &str,
+    batch: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_batch: impl FnMut(Vec<Entry>),
+) -> rusqlite::Result<()> {
+    use std::sync::atomic::Ordering;
+    let mut buf = Vec::with_capacity(batch);
+    for_each_entry(conn, query, false, "", None, "", |e| {
+        buf.push(e);
+        if buf.len() == batch {
+            on_batch(std::mem::replace(&mut buf, Vec::with_capacity(batch)));
+        }
+        !cancel.load(Ordering::Relaxed)
+    })?;
+    if !buf.is_empty() && !cancel.load(Ordering::Relaxed) {
+        on_batch(buf);
+    }
+    Ok(())
 }
 
 /// Volltextsuche über Name, Pfad und Tags; liefert (Pfad, fehlend).
@@ -247,6 +293,30 @@ mod tests {
     use crate::{db, testutil::{temp_dir, write_wav}};
     use lofty::config::WriteOptions;
     use lofty::tag::{Tag, TagType};
+
+    #[test]
+    fn list_batched_delivers_batches_and_stops_on_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = temp_dir();
+        for n in ["a.wav", "b.wav", "c.wav"] {
+            write_wav(&dir.path().join(n), 44100, 441);
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+
+        let mut sizes = Vec::new();
+        list_batched(&conn, "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
+        assert_eq!(sizes, [2, 1]);
+
+        let cancel = AtomicBool::new(false);
+        let mut batches = 0;
+        list_batched(&conn, "", 1, &cancel, |_| {
+            batches += 1;
+            cancel.store(true, Ordering::Relaxed);
+        })
+        .unwrap();
+        assert_eq!(batches, 1);
+    }
 
     #[test]
     fn scans_recursively_skips_non_audio_and_broken_files() {
