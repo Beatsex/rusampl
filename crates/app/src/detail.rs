@@ -1,0 +1,361 @@
+// Detailspalte: Wellenform mit Trim, Gain, Tags und manuelle BPM/Tonart.
+use std::cell::Cell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{
+    canvas, div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, Context, Div, FontWeight, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Task, Window,
+};
+use rusampl_core::engine::{self, Trim};
+use rusampl_core::{analysis, mark};
+
+use crate::{bpm_text, button, file_name, Field, Root, ACC, CARD, DIM, INK, LINE};
+
+/// Wie `PEAK_BUCKETS` der Tauri-App.
+const BUCKETS: usize = 1000;
+/// Jeder Eintrag ist rund 4 KB groß: höchstens etwa 2 MB.
+const CACHE_LEN: usize = 500;
+pub const GAIN_MIN: f32 = -24.0;
+pub const GAIN_MAX: f32 = 12.0;
+/// So lange wartet der Playhead auf den Start eines gerade dekodierten Samples.
+const START_WAIT: Duration = Duration::from_secs(3);
+
+pub fn db_to_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
+}
+
+/// Gain in dB auf halbe dB gerundet, wie der Regler.
+pub fn gain_to_db(gain: f32) -> f32 {
+    (20.0 * gain.max(0.001).log10() * 2.0).round() / 2.0
+}
+
+/// Zuletzt benutzte Wellenformen, neueste vorn; Schlüssel Pfad + Änderungszeit.
+#[derive(Default)]
+pub struct Cache(VecDeque<(String, SystemTime, Arc<Vec<f32>>)>);
+
+impl Cache {
+    fn get(&mut self, path: &str, mtime: SystemTime) -> Option<Arc<Vec<f32>>> {
+        let ix = self.0.iter().position(|(p, t, _)| p == path && *t == mtime)?;
+        let hit = self.0.remove(ix)?;
+        let peaks = hit.2.clone();
+        self.0.push_front(hit);
+        Some(peaks)
+    }
+
+    fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<f32>>) {
+        self.0.retain(|(p, _, _)| *p != path);
+        self.0.push_front((path, mtime, peaks));
+        self.0.truncate(CACHE_LEN);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Start,
+    End,
+    Gain,
+}
+
+pub struct Detail {
+    peaks: Arc<Vec<f32>>,
+    cache: Arc<Mutex<Cache>>,
+    task: Option<Task<()>>,
+    /// Trim (Anteil der Datei) und Gain gelten nur für das Vorhören; die Datei bleibt unverändert.
+    start: f32,
+    end: f32,
+    gain_db: f32,
+    drag: Option<Drag>,
+    /// Abgeschickt, aber noch nicht gestartet: der Playhead bekommt solange Frames.
+    awaiting: Option<Instant>,
+    wave: Rc<Cell<Bounds<Pixels>>>,
+    slider: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Default for Detail {
+    fn default() -> Self {
+        Detail {
+            peaks: Arc::default(),
+            cache: Arc::default(),
+            task: None,
+            start: 0.0,
+            end: 1.0,
+            gain_db: 0.0,
+            drag: None,
+            awaiting: None,
+            wave: Rc::default(),
+            slider: Rc::default(),
+        }
+    }
+}
+
+fn load_peaks(path: &str, cache: &Mutex<Cache>) -> Option<Arc<Vec<f32>>> {
+    let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    if let Some(hit) = cache.lock().ok()?.get(path, mtime) {
+        return Some(hit);
+    }
+    let peaks = Arc::new(engine::peaks(&PathBuf::from(path), BUCKETS).ok()?);
+    cache.lock().ok()?.put(path.to_string(), mtime, peaks.clone());
+    Some(peaks)
+}
+
+fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
+    ((x - bounds.origin.x) / bounds.size.width.max(px(1.))).clamp(0.0, 1.0)
+}
+
+impl Root {
+    /// Spielt die Auswahl mit Trim und Gain; fehlende Samples halten nur an.
+    pub fn play_selected(&mut self) {
+        let Some(e) = self.entry().filter(|e| !e.missing) else {
+            self.player.stop();
+            return;
+        };
+        let d = &self.detail;
+        let trim = Trim { start: d.start, end: d.end, gain: db_to_gain(d.gain_db) };
+        self.player.play(PathBuf::from(&e.path), trim);
+        self.detail.awaiting = Some(Instant::now());
+    }
+
+    /// BPM und Tonart der Auswahl in die Felder; ein Feld mit Eingabe bleibt, wie es ist.
+    pub fn fill_fields(&mut self) {
+        let Some(e) = self.entry() else { return };
+        let bpm = e.bpm.map(bpm_text).unwrap_or_default();
+        let key = e.key.clone().unwrap_or_default();
+        for (f, v) in [(Field::Bpm, bpm), (Field::ManKey, key)] {
+            if self.active != Some(f) {
+                self.texts[f as usize] = v;
+            }
+        }
+    }
+
+    /// Keine Auswahl mehr: Wellenform, Trim und Felder leeren.
+    pub fn clear_detail(&mut self) {
+        let d = &mut self.detail;
+        (d.start, d.end, d.peaks, d.task) = (0.0, 1.0, Arc::default(), None);
+        for f in [Field::Bpm, Field::ManKey, Field::NewTag] {
+            self.texts[f as usize].clear();
+        }
+    }
+
+    /// Neue Auswahl: Trim zurück, Felder füllen, Wellenform im Hintergrund holen.
+    pub fn show_detail(&mut self, cx: &mut Context<Self>) {
+        self.clear_detail();
+        self.fill_fields();
+        let Some(e) = self.entry().filter(|e| !e.missing) else { return };
+        let (path, cache) = (e.path.clone(), self.detail.cache.clone());
+        // Der ersetzte Task wird verworfen: beim Durchlaufen wird nur das letzte Sample berechnet.
+        self.detail.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+            let peaks = cx.background_spawn(async move { load_peaks(&path, &cache) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.detail.peaks = peaks.unwrap_or_default();
+                cx.notify();
+            });
+        }));
+    }
+
+    pub fn submit_detail(&mut self, field: Field, cx: &mut Context<Self>) {
+        let Some(path) = self.entry().map(|e| e.path.clone()) else { return };
+        let value = self.text(field).trim().to_string();
+        match field {
+            Field::NewTag if value.is_empty() => return,
+            Field::NewTag => self.texts[field as usize].clear(),
+            // Enter übernimmt; danach füllt das Neuladen das Feld (leer: wieder die Erkennung).
+            _ => self.set_active(None, cx),
+        }
+        self.db(
+            cx,
+            move |c| {
+                let empty = value.is_empty();
+                match field {
+                    Field::NewTag => mark::add_tag(c, &path, &value),
+                    Field::Bpm if empty => analysis::set_bpm(c, &path, None),
+                    Field::Bpm => match value.replace(',', ".").parse() {
+                        Ok(v) => analysis::set_bpm(c, &path, Some(v)),
+                        Err(_) => return Err(format!("keine Zahl: {value}")),
+                    },
+                    Field::ManKey => analysis::set_key(c, &path, (!empty).then_some(value.as_str())),
+                    _ => return Ok(()),
+                }
+                .map_err(|e| e.to_string())
+            },
+            |this, _, cx| this.load(Duration::ZERO, true, cx),
+        );
+    }
+
+    fn drag_to(&mut self, x: Pixels) {
+        let d = &mut self.detail;
+        match d.drag {
+            Some(Drag::Start) => d.start = fraction(x, d.wave.get()).min(d.end),
+            Some(Drag::End) => d.end = fraction(x, d.wave.get()).max(d.start),
+            Some(Drag::Gain) => {
+                let db = GAIN_MIN + fraction(x, d.slider.get()) * (GAIN_MAX - GAIN_MIN);
+                d.gain_db = (db * 2.0).round() / 2.0;
+            }
+            None => {}
+        }
+    }
+
+    /// Hängt am ganzen Fenster, damit das Ziehen auch außerhalb der Spalte weiterläuft.
+    pub fn drag_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
+            self.drag_to(e.position.x);
+            cx.notify();
+        }
+    }
+
+    /// Beim Loslassen klingt der neue Ausschnitt.
+    pub fn drag_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.drag.take().is_some() && self.auto {
+            self.play_selected();
+        }
+        cx.notify();
+    }
+
+    /// Das Deck über der Liste; ohne Auswahl entfällt es.
+    pub fn detail_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let position = self.player.position();
+        if position.is_some() {
+            self.detail.awaiting = None;
+        }
+        let d = &self.detail;
+        let (peaks, start, end, gain) = (d.peaks.clone(), d.start, d.end, d.gain_db);
+        // Position zählt ab dem Trim-Start; hinter dem Trim-Ende steht der Playhead nicht mehr.
+        let head = self
+            .entry()
+            .and_then(|e| e.duration_ms)
+            .filter(|ms| *ms > 0)
+            .zip(position)
+            .map(|(ms, pos)| start + pos.as_secs_f32() * 1000. / ms as f32)
+            .filter(|at| *at <= end);
+        if head.is_some() || d.awaiting.is_some_and(|t| t.elapsed() < START_WAIT) {
+            window.request_animation_frame();
+        }
+
+        let wave_bounds = d.wave.clone();
+        let wave = canvas(
+            move |bounds, _, _| wave_bounds.set(bounds),
+            move |b, _, window, _| {
+                let (w, h) = (b.size.width, b.size.height);
+                let bar = |x: Pixels, y: Pixels, bw: Pixels, bh: Pixels| Bounds::new(point(b.origin.x + x, b.origin.y + y), size(bw, bh));
+                let step = w / peaks.len().max(1) as f32;
+                for (i, p) in peaks.iter().enumerate() {
+                    let ph = (h * *p).max(px(1.));
+                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(ACC)));
+                }
+                window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba(0x262626d0)));
+                window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba(0x262626d0)));
+                // Trim-Griffe mit Fähnchen oben, damit sie greifbar aussehen.
+                window.paint_quad(fill(bar(w * start, px(0.), px(2.), h), rgb(INK)));
+                window.paint_quad(fill(bar(w * start, px(0.), px(9.), px(9.)), rgb(INK)));
+                window.paint_quad(fill(bar(w * end - px(2.), px(0.), px(2.), h), rgb(INK)));
+                window.paint_quad(fill(bar(w * end - px(9.), px(0.), px(9.), px(9.)), rgb(INK)));
+                if let Some(at) = head {
+                    window.paint_quad(fill(bar(w * at, px(0.), px(2.), h), rgb(INK)));
+                }
+            },
+        )
+        .size_full();
+
+        let slider_bounds = d.slider.clone();
+        let slider = canvas(
+            move |bounds, _, _| slider_bounds.set(bounds),
+            move |b, _, window, _| {
+                let level = b.size.width * ((gain - GAIN_MIN) / (GAIN_MAX - GAIN_MIN));
+                let y = b.origin.y + b.size.height / 2. - px(2.);
+                window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width, px(4.))), rgb(LINE)));
+                window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(level, px(4.))), rgb(ACC)));
+                window.paint_quad(fill(Bounds::new(point(b.origin.x + level - px(5.), y - px(4.)), size(px(10.), px(12.))), rgb(INK)));
+            },
+        )
+        .size_full();
+
+        let wave_area = div().h(px(112.)).p_2().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if this.selected.is_none() {
+                    return;
+                }
+                // Der nähere Griff folgt der Maus.
+                let x = fraction(e.position.x, this.detail.wave.get());
+                let near_start = (x - this.detail.start).abs() <= (x - this.detail.end).abs();
+                this.detail.drag = Some(if near_start { Drag::Start } else { Drag::End });
+                this.drag_to(e.position.x);
+                cx.notify();
+            }),
+        );
+        let gain_track = div().w_full().h(px(16.)).cursor_pointer().child(slider).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                this.detail.drag = Some(Drag::Gain);
+                this.drag_to(e.position.x);
+                cx.notify();
+            }),
+        );
+        let e = self.entry()?;
+        let (path, file_tags, tags) = (e.path.clone(), e.file_tags.clone(), e.tags.clone());
+        let name = file_name(&path);
+        let chips: Vec<_> = tags
+            .into_iter()
+            .map(|tag| {
+                let path = path.clone();
+                button(format!("tag-{tag}"), format!("{tag}  ×"), false, cx, move |this, _, cx| {
+                    let (path, tag) = (path.clone(), tag.clone());
+                    this.db(
+                        cx,
+                        move |c| mark::remove_tag(c, &path, &tag).map_err(|e| e.to_string()),
+                        |this, _, cx| this.load(Duration::ZERO, true, cx),
+                    );
+                })
+            })
+            .collect();
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child(name))
+            .child(div().text_color(rgb(DIM)).child("Gain"))
+            .child(div().w(px(140.)).flex_none().child(gain_track))
+            .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")));
+        let marks = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(self.field(Field::Bpm, "BPM ⏎", 90., cx))
+            .child(self.field(Field::ManKey, "Tonart ⏎", 90., cx))
+            .children(chips)
+            .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
+            .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
+        Some(div().flex_none().px_3().pb_2().gap_2().flex().flex_col().child(title).child(wave_area).child(marks))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_misses_on_new_mtime_and_stays_within_budget() {
+        let mut c = Cache::default();
+        let t = SystemTime::UNIX_EPOCH;
+        c.put("a".into(), t, Arc::default());
+        assert!(c.get("a", t).is_some());
+        assert!(c.get("a", t + Duration::from_secs(1)).is_none());
+        for i in 0..CACHE_LEN + 5 {
+            c.put(i.to_string(), t, Arc::default());
+        }
+        assert_eq!(c.0.len(), CACHE_LEN);
+        assert!(c.get("a", t).is_none());
+    }
+
+    #[test]
+    fn gain_round_trips_in_half_db_steps() {
+        assert_eq!(gain_to_db(db_to_gain(-6.0)), -6.0);
+        assert_eq!(gain_to_db(db_to_gain(GAIN_MAX)), GAIN_MAX);
+        assert_eq!(gain_to_db(0.0), -60.0);
+    }
+}

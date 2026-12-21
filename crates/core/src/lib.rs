@@ -8,3 +8,5 @@ pub mod scan;
 pub mod watch;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
+/// Für Oberflächen, die eigene Verbindungen halten.
+pub use rusqlite;

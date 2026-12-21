@@ -1,0 +1,379 @@
+// Kit-Ansicht: Kits, Kategorien, Pads und Export.
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Stateful};
+use rusampl_core::engine::Trim;
+use rusampl_core::export::{self, Format};
+use rusampl_core::kit::{self, KitEntry};
+use rusampl_core::rusqlite::{self, Connection};
+
+use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
+use crate::{button, file_name, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, LINE};
+
+const PAD_KEYS: &str = "1234567890qwertyuiop";
+const FORMATS: [(&str, Format); 5] = [
+    ("WAV 24", Format::Wav24),
+    ("WAV 16", Format::Wav16),
+    ("WAV 32f", Format::Wav32f),
+    ("FLAC", Format::Flac),
+    ("Original", Format::Original),
+];
+
+#[derive(Default)]
+pub struct Kits {
+    pub open: bool,
+    list: Vec<(i64, String)>,
+    categories: Vec<String>,
+    entries: Vec<KitEntry>,
+    current: Option<i64>,
+    /// Kategorie, in die „+ Sample" einfügt.
+    category: usize,
+    format: usize,
+    normalize: bool,
+    result: String,
+    /// Zählt die Ladevorgänge; nur der neueste wird angezeigt.
+    generation: u64,
+    /// Laufende Schreibvorgänge; solange einer läuft, zeigt ein Neuladen alte Werte und wird verworfen.
+    writing: usize,
+    /// Nummer der zuletzt geschriebenen Pad-Änderung: ein älterer, später laufender Job schreibt nicht mehr.
+    written: Arc<Mutex<u64>>,
+    edits: u64,
+}
+
+/// Einstellungen eines Kit-Eintrags, wie `kit::set_entry` sie nimmt.
+struct Setting {
+    category: String,
+    start: f32,
+    end: f32,
+    gain: f32,
+}
+
+type Change = fn(&mut Setting);
+
+struct Loaded {
+    list: Vec<(i64, String)>,
+    categories: Vec<String>,
+    entries: Vec<KitEntry>,
+    current: Option<i64>,
+    template: String,
+    global: String,
+}
+
+fn read(c: &Connection, wanted: Option<i64>) -> rusqlite::Result<Loaded> {
+    let list = kit::kits(c)?;
+    let current = wanted.filter(|w| list.iter().any(|k| k.0 == *w)).or(list.first().map(|k| k.0));
+    Ok(Loaded {
+        categories: kit::categories(c)?,
+        entries: match current {
+            Some(k) => kit::entries(c, k)?,
+            None => Vec::new(),
+        },
+        template: match current {
+            Some(k) => export::template(c, Some(k))?.unwrap_or_default(),
+            None => String::new(),
+        },
+        global: export::template(c, None)?.unwrap_or_default(),
+        list,
+        current,
+    })
+}
+
+impl Root {
+    pub fn toggle_kits(&mut self, cx: &mut Context<Self>) {
+        self.kits.open = !self.kits.open;
+        self.set_active(if self.kits.open { None } else { Some(Field::Query) }, cx);
+        if self.kits.open {
+            self.reload_kits(cx);
+        }
+    }
+
+    fn reload_kits(&mut self, cx: &mut Context<Self>) {
+        self.kits.generation += 1;
+        let (generation, wanted) = (self.kits.generation, self.kits.current);
+        self.db(cx, move |c| read(c, wanted).map_err(|e| e.to_string()), move |this, l, _| {
+            if this.kits.generation != generation || this.kits.writing > 0 {
+                return;
+            }
+            let name = l.list.iter().find(|k| Some(k.0) == l.current).map(|k| k.1.clone()).unwrap_or_default();
+            // Ein Feld mit laufender Eingabe behält den getippten Text.
+            for (f, v) in [(Field::KitName, name), (Field::TplKit, l.template), (Field::TplGlobal, l.global)] {
+                if this.active != Some(f) {
+                    this.texts[f as usize] = v;
+                }
+            }
+            let k = &mut this.kits;
+            k.category = k.category.min(l.categories.len().saturating_sub(1));
+            (k.list, k.categories, k.entries, k.current) = (l.list, l.categories, l.entries, l.current);
+        });
+    }
+
+    /// Führt eine Änderung aus und lädt die Kit-Ansicht danach neu.
+    fn kit_job(&mut self, cx: &mut Context<Self>, job: impl FnOnce(&Connection) -> rusqlite::Result<()> + Send + 'static) {
+        self.kits.writing += 1;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { open_and(job) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.kits.writing -= 1;
+                if let Err(e) = result {
+                    this.error = Some(e);
+                }
+                this.reload_kits(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn submit_kit(&mut self, field: Field, cx: &mut Context<Self>) {
+        let value = self.text(field).to_string();
+        let filled = !value.trim().is_empty();
+        let current = self.kits.current;
+        match field {
+            Field::NewKit if filled => {
+                self.texts[field as usize].clear();
+                self.db(cx, move |c| kit::create_kit(c, &value).map_err(|e| e.to_string()), |this, id, cx| {
+                    this.kits.current = Some(id);
+                    this.reload_kits(cx);
+                });
+            }
+            Field::KitName if filled => {
+                if let Some(k) = current {
+                    self.kit_job(cx, move |c| kit::rename_kit(c, k, &value));
+                }
+            }
+            Field::NewCat if filled => {
+                self.texts[field as usize].clear();
+                self.kit_job(cx, move |c| kit::add_category(c, &value));
+            }
+            // Leeres Feld setzt die Vorlage zurück (Kit: auf global, global: auf {name}).
+            Field::TplKit => {
+                if let Some(k) = current {
+                    self.kit_job(cx, move |c| export::set_template(c, Some(k), Some(&value)));
+                }
+            }
+            Field::TplGlobal => self.kit_job(cx, move |c| export::set_template(c, None, Some(&value))),
+            _ => {}
+        }
+    }
+
+    fn add_entry(&mut self, cx: &mut Context<Self>) {
+        let (Some(k), Some(path), Some(cat)) = (
+            self.kits.current,
+            self.entry().map(|e| e.path.clone()),
+            self.kits.categories.get(self.kits.category).cloned(),
+        ) else {
+            self.error = Some("Kit und Sample wählen".into());
+            return;
+        };
+        self.kit_job(cx, move |c| kit::add_entry(c, k, &path, &cat).map(|_| ()));
+    }
+
+    fn export(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = self.kits.current else {
+            self.error = Some("Kit wählen".into());
+            return;
+        };
+        let dest = self.text(Field::Dest).trim().to_string();
+        if dest.is_empty() {
+            self.error = Some("Zielordner fehlt".into());
+            return;
+        }
+        let (tpl, global) = (self.text(Field::TplKit).to_string(), self.text(Field::TplGlobal).to_string());
+        let opts = export::Options { format: FORMATS[self.kits.format].1, normalize: self.kits.normalize };
+        self.kits.result = "Exportiere …".into();
+        self.db(
+            cx,
+            // Die Vorlagen im selben Job: getippt und gleich exportiert gilt die neue Vorlage.
+            move |c| {
+                export::set_template(c, Some(k), Some(&tpl)).map_err(|e| e.to_string())?;
+                export::set_template(c, None, Some(&global)).map_err(|e| e.to_string())?;
+                Ok(export::export_kit(c, k, &PathBuf::from(dest), &opts))
+            },
+            |this, report, _| match report {
+                Ok(r) => {
+                    let skipped: Vec<_> = r.skipped.iter().map(|(p, w)| format!("{}: {w}", file_name(p))).collect();
+                    this.kits.result = format!("{} Dateien nach {}", r.written.len(), r.folder.display());
+                    if !skipped.is_empty() {
+                        this.kits.result += &format!(" · übersprungen: {}", skipped.join("; "));
+                    }
+                }
+                Err(e) => {
+                    this.kits.result.clear();
+                    this.error = Some(e);
+                }
+            },
+        );
+    }
+
+    fn tap(&self, ix: usize) {
+        // Fehlende Samples klingen nicht.
+        if let Some(e) = self.kits.entries.get(ix).filter(|e| !e.missing) {
+            self.player.layer(PathBuf::from(&e.path), Trim { start: e.start, end: e.end, gain: e.gain });
+        }
+    }
+
+    pub fn tap_key(&self, key: &str) {
+        let mut chars = key.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            if let Some(ix) = PAD_KEYS.find(c) {
+                self.tap(ix);
+            }
+        }
+    }
+
+    /// Ändert den Eintrag sofort in der Ansicht, damit ein schneller zweiter Klick vom neuen Wert ausgeht.
+    fn save_entry(&mut self, ix: usize, change: impl FnOnce(&mut Setting), cx: &mut Context<Self>) {
+        let Some(e) = self.kits.entries.get_mut(ix) else { return };
+        let mut v = Setting { category: e.category.clone(), start: e.start, end: e.end, gain: e.gain };
+        change(&mut v);
+        // Wie `kit::set_entry` begrenzen, damit Ansicht und Datenbank gleich bleiben.
+        v.start = v.start.clamp(0.0, 1.0);
+        v.end = v.end.clamp(v.start, 1.0);
+        (e.category, e.start, e.end, e.gain) = (v.category.clone(), v.start, v.end, v.gain);
+        let id = e.id;
+        self.kits.edits += 1;
+        let (edit, written) = (self.kits.edits, self.kits.written.clone());
+        self.kit_job(cx, move |c| {
+            let mut last = written.lock().unwrap_or_else(|p| p.into_inner());
+            if *last > edit {
+                return Ok(());
+            }
+            *last = edit;
+            kit::set_entry(c, id, &v.category, v.start, v.end, v.gain)
+        });
+    }
+
+    fn pad(&self, ix: usize, e: &KitEntry, cx: &mut Context<Self>) -> Stateful<Div> {
+        let key = PAD_KEYS.chars().nth(ix).map(|c| format!("{}  ", c.to_ascii_uppercase())).unwrap_or_default();
+        let missing = if e.missing { " (fehlt)" } else { "" };
+        let id = e.id;
+        let mut row = |name: char, label: String, minus: Change, plus: Change| {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().flex_1().child(label))
+                .child(button(format!("{name}-{id}"), "−", false, cx, move |this, _, cx| this.save_entry(ix, minus, cx)))
+                .child(button(format!("{name}+{id}"), "+", false, cx, move |this, _, cx| this.save_entry(ix, plus, cx)))
+        };
+        let start_row = row('s', format!("Start {:.0} %", e.start * 100.), |v| v.start -= 0.05, |v| v.start = (v.start + 0.05).min(v.end));
+        let end_row = row('e', format!("Ende {:.0} %", e.end * 100.), |v| v.end -= 0.05, |v| v.end += 0.05);
+        let gain_row = row(
+            'g',
+            format!("Gain {} dB", gain_to_db(e.gain)),
+            |v| v.gain = db_to_gain((gain_to_db(v.gain) - 1.0).max(GAIN_MIN)),
+            |v| v.gain = db_to_gain((gain_to_db(v.gain) + 1.0).min(GAIN_MAX)),
+        );
+        let categories = self.kits.categories.clone();
+        let category = button(format!("cat-{id}"), e.category.clone(), false, cx, move |this, _, cx| {
+            let categories = categories.clone();
+            this.save_entry(
+                ix,
+                move |v| {
+                    let next = categories.iter().position(|c| *c == v.category).map_or(0, |i| (i + 1) % categories.len());
+                    if let Some(c) = categories.get(next) {
+                        v.category = c.clone();
+                    }
+                },
+                cx,
+            );
+        });
+        let remove = button(format!("del-{id}"), "×", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::remove_entry(c, id)));
+        let hit = div()
+            .id(("hit", ix))
+            .p_2()
+            .rounded_md()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .bg(rgb(BG))
+            .border_1()
+            .border_color(rgb(LINE))
+            .when(!e.missing, |d| d.cursor_pointer().active(|s| s.bg(rgb(ACC)).text_color(rgb(ACC_TEXT))))
+            .tooltip(tip(e.path.clone()))
+            .child(format!("{key}{}{missing}", file_name(&e.path)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.tap(ix);
+                    cx.notify();
+                }),
+            );
+        div()
+            .id(("pad", ix))
+            .w(px(200.))
+            .p_2()
+            .gap_1()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(if e.missing { rgb(BAD) } else { rgb(LINE) })
+            .child(hit)
+            .child(div().flex().gap_1().child(category.flex_1()).child(remove))
+            .child(start_row)
+            .child(end_row)
+            .child(gain_row)
+    }
+
+    pub fn kit_view(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let chips: Vec<_> = self
+            .kits
+            .list
+            .clone()
+            .into_iter()
+            .map(|(id, name)| {
+                button(format!("kit-{id}"), name, self.kits.current == Some(id), cx, move |this, _, cx| {
+                    this.kits.current = Some(id);
+                    this.kits.result.clear();
+                    this.reload_kits(cx);
+                })
+            })
+            .collect();
+        let category = self.kits.categories.get(self.kits.category).cloned().unwrap_or_default();
+        let pads: Vec<_> = self.kits.entries.iter().enumerate().map(|(ix, e)| self.pad(ix, e, cx)).collect();
+        let row = || div().flex().flex_wrap().items_center().gap_2();
+        div()
+            .id("kitview")
+            .max_h(px(300.))
+            .overflow_y_scroll()
+            .p_2()
+            .gap_2()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(
+                row()
+                    .children(chips)
+                    .child(self.field(Field::KitName, "Kit umbenennen ⏎", 130., cx))
+                    .child(self.field(Field::NewKit, "Neues Kit ⏎", 110., cx))
+                    .child(button("addcat", format!("{category} ▸"), false, cx, |this, _, _| {
+                        this.kits.category = (this.kits.category + 1) % this.kits.categories.len().max(1);
+                    }))
+                    .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
+                    .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx)),
+            )
+            .child(
+                row()
+                    .child(self.field(Field::Dest, "Zielordner", 190., cx))
+                    .child(button("pick", "…", false, cx, |this, _, cx| {
+                        this.pick_folder(cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
+                    }))
+                    .child(button("fmt", format!("{} ▸", FORMATS[self.kits.format].0), false, cx, |this, _, _| {
+                        this.kits.format = (this.kits.format + 1) % FORMATS.len();
+                    }))
+                    .child(button("norm", "-1 dBFS", self.kits.normalize, cx, |this, _, _| this.kits.normalize = !this.kits.normalize))
+                    .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
+                    .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx))
+                    .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx))),
+            )
+            .child(div().text_color(rgb(DIM)).child(self.kits.result.clone()))
+            .child(row().items_start().children(pads))
+    }
+}
+
+fn open_and(job: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> Result<(), String> {
+    job(&crate::open_db()?).map_err(|e| e.to_string())
+}

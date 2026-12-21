@@ -1,50 +1,172 @@
-// Native Oberfläche (ADR 0002): Sample-Liste als virtuelle Liste, in Häppchen aus der Datenbank geladen.
+// Native Oberfläche (ADR 0002): virtuelle Sample-Liste mit Filtern, Seitenleiste, Detail-Deck und Kits.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod detail;
+mod kits;
+
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures::{channel::mpsc, StreamExt};
 use gpui::{
-    div, prelude::*, px, rgb, size, uniform_list, AnyElement, App, Bounds, Context, Pixels, Task, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
+    FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
+    SharedString, Stateful, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
-use rusampl_core::{db, scan};
+use rusampl_core::engine::Player;
+use rusampl_core::rusqlite::Connection;
+use rusampl_core::{analysis, db, mark, scan, watch};
 use scan::Entry;
 
 const BATCH: usize = 500;
 const ROW_H: Pixels = px(28.);
+const DEBOUNCE: Duration = Duration::from_millis(120);
+
+// Farben wie in rustyfiles (dunkel, lila Akzent).
+pub const BG: u32 = 0x202020;
+pub const PANEL: u32 = 0x1c1c1c;
+pub const CARD: u32 = 0x262626;
+pub const LINE: u32 = 0x333333;
+pub const INK: u32 = 0xececec;
+pub const DIM: u32 = 0x9a9a9a;
+pub const ACC: u32 = 0xbba6e6;
+pub const ACC_TEXT: u32 = 0x1b1426;
+pub const BAD: u32 = 0xff99a4;
+pub const HOVER: u32 = 0xffffff0f;
+pub const SELECT: u32 = 0xffffff12;
+
+/// Die Symbole der Seitenleiste, in die exe eingebettet.
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let svg: &'static str = match path {
+            "wave" => include_str!("../assets/wave.svg"),
+            "star" => include_str!("../assets/star.svg"),
+            "grid" => include_str!("../assets/grid.svg"),
+            "play" => include_str!("../assets/play.svg"),
+            "folder" => include_str!("../assets/folder.svg"),
+            _ => return Ok(None),
+        };
+        Ok(Some(Cow::Borrowed(svg.as_bytes())))
+    }
+
+    fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+actions!(rusampl, [Next, Prev, Play, Escape, FocusSearch, Submit]);
+
+/// Alle Textfelder; der Wert steht in `Root::texts`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Field {
+    Query,
+    Tag,
+    BpmMin,
+    BpmMax,
+    Key,
+    NewTag,
+    Bpm,
+    ManKey,
+    KitName,
+    NewKit,
+    NewCat,
+    Dest,
+    TplKit,
+    TplGlobal,
+}
+const FIELDS: usize = Field::TplGlobal as usize + 1;
+
+impl Field {
+    fn filters(self) -> bool {
+        matches!(self, Field::Query | Field::Tag | Field::BpmMin | Field::BpmMax | Field::Key)
+    }
+}
+
+struct Filter {
+    query: String,
+    favorites: bool,
+    tag: String,
+    bpm: Option<(f64, f64)>,
+    key: String,
+}
+
+/// BPM-Bereich aus den beiden Feldern; eine leere Grenze ist offen.
+fn bpm_range(min: &str, max: &str) -> Option<(f64, f64)> {
+    let parse = |s: &str| s.trim().replace(',', ".").parse::<f64>().ok();
+    let (lo, hi) = (parse(min), parse(max));
+    (lo.is_some() || hi.is_some()).then(|| (lo.unwrap_or(0.0), hi.unwrap_or(f64::MAX)))
+}
+
+/// BPM mit einer Nachkommastelle, wie in Liste und Detailfeld.
+pub fn bpm_text(bpm: f64) -> String {
+    ((bpm * 10.).round() / 10.).to_string()
+}
 
 /// Die geladenen Zeilen; `generation` zählt die Ladevorgänge, Häppchen älterer werden verworfen.
 #[derive(Default)]
 struct Rows {
     generation: u64,
+    /// Die alten Zeilen bleiben bis zum ersten Häppchen stehen, damit nichts flackert.
+    stale: bool,
     entries: Vec<Entry>,
 }
 
 impl Rows {
     fn restart(&mut self) -> u64 {
         self.generation += 1;
-        self.entries.clear();
+        self.stale = true;
         self.generation
     }
 
-    fn apply(&mut self, generation: u64, batch: Vec<Entry>) -> bool {
-        let current = generation == self.generation;
-        if current {
-            self.entries.extend(batch);
+    /// Übernimmt ein Häppchen und liefert die Auswahl danach; `None`: veraltet, nichts geändert.
+    /// Bei `keep` wird die jetzt gewählte Zeile gesucht, nicht die beim Ladebeginn gewählte.
+    fn apply(&mut self, generation: u64, batch: Vec<Entry>, selected: Option<usize>, keep: bool) -> Option<Option<usize>> {
+        if generation != self.generation {
+            return None;
         }
-        current
+        if !std::mem::take(&mut self.stale) {
+            self.entries.extend(batch);
+            return Some(selected);
+        }
+        let old = std::mem::replace(&mut self.entries, batch);
+        let kept = selected.filter(|_| keep).and_then(|ix| old.get(ix));
+        Some(kept.and_then(|k| self.entries.iter().position(|e| e.path == k.path)))
     }
 }
 
-#[derive(Default)]
-struct Root {
+/// Ein Tastendruck im Textfeld; `false`: der Text blieb gleich (Pfeil, Tab, F-Taste).
+fn edit(text: &mut String, key: &str, typed: Option<&str>) -> bool {
+    if key == "backspace" {
+        return text.pop().is_some();
+    }
+    let before = text.len();
+    text.extend(typed.unwrap_or_default().chars().filter(|c| !c.is_control()));
+    text.len() != before
+}
+
+pub struct Root {
     rows: Rows,
+    pub texts: [String; FIELDS],
+    /// Feld mit Tastatureingabe; `None`: die Tasten gehören Liste und Pads.
+    pub active: Option<Field>,
+    favorites: bool,
+    pub auto: bool,
+    pub selected: Option<usize>,
+    pub player: Player,
+    focus: FocusHandle,
     cancel: Arc<AtomicBool>,
-    error: Option<String>,
+    pub error: Option<String>,
     scroll: UniformListScrollHandle,
     task: Option<Task<()>>,
+    watcher: Option<Box<dyn std::any::Any>>,
+    watch_task: Option<Task<()>>,
+    pub detail: detail::Detail,
+    pub kits: kits::Kits,
 }
 
 /// Dieselbe Datei wie die Tauri-App (`app_data_dir` mit Kennung `app.rusampl`).
@@ -56,39 +178,248 @@ fn db_path() -> Option<PathBuf> {
     Some(base.join("app.rusampl").join("library.db"))
 }
 
-fn send_rows(cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
+fn open_db() -> Result<Connection, String> {
     let path = db_path().ok_or("Kein Datenverzeichnis gefunden")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let conn = db::open(&path).map_err(|e| e.to_string())?;
-    scan::list_batched(&conn, "", BATCH, cancel, |batch| {
+    db::open(&path).map_err(|e| e.to_string())
+}
+
+fn send_rows(f: &Filter, cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
+    let conn = open_db()?;
+    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, BATCH, cancel, |batch| {
         let _ = tx.unbounded_send(Ok(batch));
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    // Leeres Schluss-Häppchen: auch null Treffer ersetzen die alte Liste.
+    let _ = tx.unbounded_send(Ok(Vec::new()));
+    Ok(())
+}
+
+pub fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
+}
+
+/// Tooltip mit vollem Pfad.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().rounded_md().bg(rgb(INK)).text_color(rgb(BG)).text_size(px(12.)).child(self.0.clone())
+    }
+}
+
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// Knopf oder Chip; `on` hebt den gewählten Zustand hervor.
+pub fn button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &mut Context<Root>,
+    action: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .flex_none()
+        .px_2()
+        .py(px(3.))
+        .rounded_md()
+        .cursor_pointer()
+        .border_1()
+        .border_color(if on { rgb(ACC) } else { rgb(LINE) })
+        .bg(if on { rgb(ACC) } else { rgb(CARD) })
+        .text_color(if on { rgb(ACC_TEXT) } else { rgb(INK) })
+        .hover(move |s| s.border_color(rgb(if on { INK } else { ACC })))
+        .active(|s| s.opacity(0.7))
+        .child(label.into())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            action(this, window, cx);
+            cx.notify();
+        }))
 }
 
 impl Root {
-    fn load(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
-        self.error = None;
-        let generation = self.rows.restart();
-        let cancel = self.cancel.clone();
-        let (tx, mut rx) = mpsc::unbounded();
-        cx.background_spawn(async move {
-            if let Err(e) = send_rows(&cancel, &tx) {
-                let _ = tx.unbounded_send(Err(e));
-            }
+    fn new(cx: &mut Context<Self>) -> Self {
+        let mut root = Root {
+            rows: Rows::default(),
+            texts: Default::default(),
+            active: Some(Field::Query),
+            favorites: false,
+            auto: true,
+            selected: None,
+            player: Player::new(),
+            focus: cx.focus_handle(),
+            cancel: Arc::default(),
+            error: None,
+            scroll: UniformListScrollHandle::default(),
+            task: None,
+            watcher: None,
+            watch_task: None,
+            detail: detail::Detail::default(),
+            kits: kits::Kits::default(),
+        };
+        if let Some(path) = db_path() {
+            // Läuft bis zum Prozessende; der Thread endet mit der App.
+            analysis::spawn(path, Default::default());
+        }
+        root.load(Duration::ZERO, false, cx);
+        root.start_watching(cx);
+        root
+    }
+
+    pub fn text(&self, f: Field) -> &str {
+        &self.texts[f as usize]
+    }
+
+    pub fn entry(&self) -> Option<&Entry> {
+        self.rows.entries.get(self.selected?)
+    }
+
+    /// Wechselt das Feld mit Tastatureingabe. Vorlagen gelten wie im Webformular beim Verlassen.
+    pub fn set_active(&mut self, f: Option<Field>, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.active, f);
+        if let Some(t @ (Field::TplKit | Field::TplGlobal)) = old.filter(|o| Some(*o) != f) {
+            self.submit_kit(t, cx);
+        }
+    }
+
+    /// Führt `job` mit eigener Verbindung im Hintergrund aus; SQLite nie auf dem UI-Thread.
+    pub fn db<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { job(&mut open_db()?) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(value) => {
+                        this.error = None;
+                        done(this, value, cx)
+                    }
+                    Err(e) => this.error = Some(e),
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Ordnerauswahl des Systems; `done` bekommt den gewählten Ordner.
+    pub fn pick_folder(&mut self, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(dir) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                done(this, dir, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_watching(&mut self, cx: &mut Context<Self>) {
+        let (tx, mut rx) = mpsc::unbounded();
+        self.watch_task = Some(cx.spawn(async move |this, cx| {
+            let watcher = cx
+                .background_spawn(async move {
+                    let path = db_path().ok_or("Kein Datenverzeichnis gefunden")?;
+                    let roots: Vec<PathBuf> = open_db()?
+                        .prepare("SELECT path FROM library_folder")
+                        .and_then(|mut s| s.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>())
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .map(PathBuf::from)
+                        .collect();
+                    watch::watch(&path, &roots, move || {
+                        let _ = tx.unbounded_send(());
+                    })
+                    .map_err(|e| e.to_string())
+                })
+                .await;
+            let updated = this.update(cx, |this, cx| match watcher {
+                Ok(w) => this.watcher = Some(Box::new(w)),
+                Err(e) => {
+                    this.error = Some(e);
+                    cx.notify();
+                }
+            });
+            if updated.is_err() {
+                return;
+            }
+            while rx.next().await.is_some() {
+                if this.update(cx, |this, cx| this.load(Duration::ZERO, true, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Die Tauri-App hat keinen Weg, Ordner aufzunehmen; ohne ihn bliebe die native Library leer.
+    fn add_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_folder(cx, |this, dir, cx| {
+            this.error = Some(format!("Scanne {} …", dir.display()));
+            this.db(
+                cx,
+                move |c| scan::scan_folder(c, &dir).map_err(|e| e.to_string()),
+                |this, _, cx| {
+                    this.load(Duration::ZERO, true, cx);
+                    this.start_watching(cx);
+                },
+            );
+        });
+    }
+
+    /// Lädt nach `delay` neu; ein weiterer Aufruf bricht den laufenden ab. `keep` behält die Auswahl.
+    pub fn load(&mut self, delay: Duration, keep: bool, cx: &mut Context<Self>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::default();
+        let generation = self.rows.restart();
+        let cancel = self.cancel.clone();
+        let filter = Filter {
+            query: self.text(Field::Query).to_string(),
+            favorites: self.favorites,
+            tag: self.text(Field::Tag).to_string(),
+            bpm: bpm_range(self.text(Field::BpmMin), self.text(Field::BpmMax)),
+            key: self.text(Field::Key).to_string(),
+        };
+        let (tx, mut rx) = mpsc::unbounded();
+        // Ein ersetzter Task wird verworfen, die Abfrage startet dann gar nicht erst.
         self.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            cx.background_spawn(async move {
+                if let Err(e) = send_rows(&filter, &cancel, &tx) {
+                    let _ = tx.unbounded_send(Err(e));
+                }
+            })
+            .detach();
+            // Beim Behalten wird erst getauscht, wenn alles da ist: Scrollposition und Auswahl bleiben stehen.
+            let mut held = Vec::new();
             while let Some(msg) = rx.next().await {
+                let (msg, done) = match msg {
+                    Ok(batch) if keep && !batch.is_empty() => {
+                        held.extend(batch);
+                        continue;
+                    }
+                    Ok(_) if keep => (Ok(std::mem::take(&mut held)), true),
+                    Ok(batch) => {
+                        let done = batch.is_empty();
+                        (Ok(batch), done)
+                    }
+                    Err(e) => (Err(e), true),
+                };
                 let updated = this.update(cx, |this, cx| {
                     match msg {
-                        Ok(batch) => {
-                            this.rows.apply(generation, batch);
-                        }
+                        Ok(batch) => this.apply_batch(generation, batch, keep, done, cx),
                         Err(e) => this.error = Some(e),
                     }
                     cx.notify();
@@ -100,66 +431,411 @@ impl Root {
         }));
     }
 
-    fn render_rows(&mut self, range: Range<usize>) -> Vec<AnyElement> {
+    fn apply_batch(&mut self, generation: u64, batch: Vec<Entry>, keep: bool, done: bool, cx: &mut Context<Self>) {
+        let first = self.rows.stale;
+        let Some(selected) = self.rows.apply(generation, batch, self.selected, keep) else { return };
+        self.selected = selected;
+        if first {
+            if !keep {
+                self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            self.fill_fields();
+        }
+        // Auswahl weggefiltert: Wellenform, Trim und Felder des alten Samples verschwinden.
+        if done && self.selected.is_none() {
+            self.clear_detail();
+        }
+        cx.notify();
+    }
+
+    /// Wählt Zeile `ix`; dieselbe Zeile noch einmal behält den Trim.
+    fn select(&mut self, ix: usize, play: bool, cx: &mut Context<Self>) {
+        if ix >= self.rows.entries.len() {
+            return;
+        }
+        if self.selected != Some(ix) {
+            self.selected = Some(ix);
+            self.show_detail(cx);
+        }
+        if play {
+            self.play_selected();
+        } else {
+            self.player.stop();
+        }
+        self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn toggle_favorite(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(e) = self.rows.entries.get(ix) else { return };
+        let (path, on) = (e.path.clone(), !e.favorite);
+        self.db(
+            cx,
+            move |c| mark::set_favorite(c, &path, on).map_err(|e| e.to_string()),
+            |this, _, cx| this.load(Duration::ZERO, true, cx),
+        );
+    }
+
+    fn changed(&mut self, field: Field, cx: &mut Context<Self>) {
+        if field.filters() {
+            self.load(DEBOUNCE, false, cx);
+        }
+    }
+
+    fn next(&mut self, _: &Next, _: &mut Window, cx: &mut Context<Self>) {
+        let last = self.rows.entries.len().saturating_sub(1);
+        self.select(self.selected.map_or(0, |ix| (ix + 1).min(last)), self.auto, cx);
+    }
+
+    fn prev(&mut self, _: &Prev, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.selected.map_or(0, |ix| ix.saturating_sub(1)), self.auto, cx);
+    }
+
+    fn play(&mut self, _: &Play, _: &mut Window, cx: &mut Context<Self>) {
+        self.select(self.selected.unwrap_or(0), true, cx);
+    }
+
+    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        self.player.stop();
+        match self.active {
+            Some(Field::Query) if !self.text(Field::Query).is_empty() => {
+                self.texts[Field::Query as usize].clear();
+                self.changed(Field::Query, cx);
+            }
+            Some(_) => self.set_active(None, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn focus_search(&mut self, _: &FocusSearch, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_active(Some(Field::Query), cx);
+        cx.notify();
+    }
+
+    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
+        match self.active {
+            Some(f @ (Field::NewTag | Field::Bpm | Field::ManKey)) => self.submit_detail(f, cx),
+            Some(f) => self.submit_kit(f, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Texteingabe und Pad-Tasten; Navigation läuft über die Aktionen.
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        // AltGr meldet Windows als Strg+Alt: das ist Texteingabe ({, @, \), kein Kürzel.
+        let command = (mods.control || mods.platform) && !mods.alt;
+        let Some(f) = self.active else {
+            // Pad-Tasten: nur bei offener Kit-Ansicht und nicht beim Tippen; Halten löst nicht erneut aus.
+            if self.kits.open && !command && !mods.alt && !event.is_held {
+                self.tap_key(&key.key);
+            }
+            return;
+        };
+        // shortcut: eigene Textfelder ohne Cursor, Markierung und IME; ein echtes Eingabefeld, wenn das stört.
+        let typed = match key.key.as_str() {
+            "v" if command => cx.read_from_clipboard().and_then(|c| c.text()),
+            _ if command => None,
+            _ => key.key_char.clone(),
+        };
+        if edit(&mut self.texts[f as usize], &key.key, typed.as_deref()) {
+            self.changed(f, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn field(&self, f: Field, hint: &'static str, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let active = self.active == Some(f);
+        let value = self.text(f);
+        let (text, color) = match (value.is_empty(), active) {
+            (true, false) => (hint.to_string(), DIM),
+            (true, true) => (format!("▏{hint}"), DIM),
+            (false, true) => (format!("{value}▏"), INK),
+            (false, false) => (value.to_string(), INK),
+        };
+        div()
+            .id(("field", f as usize))
+            .w(px(width))
+            .flex_none()
+            .px_2()
+            .py(px(3.))
+            .rounded_md()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_text()
+            .bg(rgb(CARD))
+            .border_1()
+            .border_color(if active { rgb(ACC) } else { rgb(LINE) })
+            .text_color(rgb(color))
+            .child(text)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.set_active(Some(f), cx);
+                cx.notify();
+            }))
+    }
+
+    fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // `uniform_list` fragt je Frame Zeile 0 nur ab, um die Höhe zu messen: dafür reicht eine leere Box.
         if range == (0..1) && self.rows.entries.len() > 1 && self.scroll.0.borrow().base_handle.bounds().size.height >= ROW_H * 2. {
             return vec![div().h(ROW_H).w_full().into_any_element()];
         }
         range
-            .filter_map(|ix| self.rows.entries.get(ix))
-            .map(|e| {
-                let name = e.path.rsplit(['/', '\\']).next().unwrap_or(&e.path).to_string();
+            .filter_map(|ix| Some((ix, self.rows.entries.get(ix)?)))
+            .map(|(ix, e)| {
+                let selected = self.selected == Some(ix);
+                let manual = |m: bool| if m { "*" } else { "" };
+                let info = [
+                    e.bpm.map(|b| format!("{}{}", bpm_text(b), manual(e.bpm_manual))),
+                    e.key.as_ref().map(|k| format!("{k}{}", manual(e.key_manual))),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(", ");
                 let secs = e.duration_ms.map(|ms| format!("{:.1} s", ms as f64 / 1000.)).unwrap_or_default();
                 div()
+                    .id(ix)
                     .h(ROW_H)
                     .w_full()
                     .px_3()
+                    .gap_2()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .when(e.missing, |d| d.text_color(rgb(0x6e6e73)))
-                    .child(div().overflow_hidden().whitespace_nowrap().child(name))
-                    .child(div().flex_none().text_color(rgb(0x8e8e93)).child(secs))
+                    .rounded_md()
+                    .when(!selected, |d| d.hover(|s| s.bg(rgba(HOVER))))
+                    .when(selected, |d| d.bg(rgba(SELECT)))
+                    .when(e.missing, |d| d.opacity(0.5).line_through())
+                    .tooltip(tip(e.path.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_active(None, cx);
+                        this.select(ix, this.auto, cx)
+                    }))
+                    .child(
+                        div()
+                            .id(("fav", ix))
+                            .flex_none()
+                            .w(px(20.))
+                            .text_color(if e.favorite { rgb(ACC) } else { rgb(DIM) })
+                            .child(if e.favorite { "★" } else { "☆" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_favorite(ix, cx)
+                            })),
+                    )
+                    .children(columns(file_name(&e.path), e.tags.join(", "), info, secs))
                     .into_any_element()
             })
             .collect()
     }
+
+    fn show_favorites(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.favorites != on {
+            self.favorites = on;
+            self.load(Duration::ZERO, false, cx);
+        }
+    }
+
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+        let auto = if self.auto { "Auto-Play: an" } else { "Auto-Play: aus" };
+        div()
+            .w(px(190.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pr_2()
+            .child(nav("all", "wave", "Alle Samples", !self.favorites, cx, |this, cx| this.show_favorites(false, cx)))
+            .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
+            .child(nav("kits", "grid", "Kits", self.kits.open, cx, |this, cx| this.toggle_kits(cx)))
+            .child(div().flex_1())
+            .child(nav("auto", "play", auto, false, cx, |this, _| this.auto = !this.auto))
+            .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
+    }
+
+    /// Leere Liste: sagen, was als Nächstes zu tun ist.
+    fn empty(&mut self, cx: &mut Context<Self>) -> Div {
+        let filtered = self.favorites
+            || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
+        let (title, hint) = if filtered {
+            ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
+        } else {
+            ("Noch keine Samples", "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
+        };
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(20.)).child(title))
+            .child(div().text_color(rgb(DIM)).child(hint))
+            .when(!filtered, |d| d.child(button("first-folder", "Ordner hinzufügen", true, cx, |this, _, cx| this.add_folder(cx))))
+    }
+}
+
+/// Eintrag der Seitenleiste; gewählt: ruhige Pille mit Rand, wie in rustyfiles.
+fn nav(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    on: bool,
+    cx: &mut Context<Root>,
+    action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(32.))
+        .px_3()
+        .rounded_full()
+        .border_1()
+        .border_color(rgba(0x00000000))
+        .cursor_pointer()
+        .when(!on, |d| d.hover(|s| s.bg(rgba(HOVER))))
+        .when(on, |d| d.bg(rgba(SELECT)).border_color(rgba(0xffffff30)))
+        .active(|s| s.opacity(0.7))
+        .child(svg().path(icon).size(px(16.)).flex_none().text_color(rgb(ACC)))
+        .child(label)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            action(this, cx);
+            cx.notify();
+        }))
+}
+
+/// Name, Tags, BPM/Tonart und Dauer; Kopfzeile und Zeilen teilen die Breiten.
+fn columns(name: String, tags: String, info: String, secs: String) -> [Div; 4] {
+    let cell = |w: f32| div().flex_none().w(px(w)).overflow_hidden().whitespace_nowrap().text_color(rgb(DIM));
+    [
+        div().flex_1().overflow_hidden().whitespace_nowrap().child(name),
+        cell(120.).child(tags),
+        cell(100.).child(info),
+        cell(52.).child(secs),
+    ]
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.rows.entries.len();
         let status = self.error.clone().unwrap_or_else(|| format!("{count} Samples"));
-        div()
-            .size_full()
-            .bg(rgb(0x1c1c1e))
-            .text_color(rgb(0xffffff))
+        // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
+        let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_full().flex().items_center();
+        let header = div()
+            .gap_2()
+            .flex()
+            .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).flex_1())
+            .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
+            .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
+            .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
+            .child(pill(self.field(Field::Key, "Tonart", 76., cx)));
+        let cols = div()
+            .h(px(24.))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .px_4()
+            .gap_2()
+            .flex()
+            .items_center()
+            .text_xs()
+            .text_color(rgb(DIM))
+            .child(div().flex_none().w(px(20.)))
+            .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into()));
+        let list = uniform_list("samples", count, cx.processor(|this, range, _window, cx| this.render_rows(range, cx)))
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h(px(96.))
+            .px_1();
+        let kits = self.kits.open.then(|| self.kit_view(cx));
+        let detail = self.detail_view(window, cx);
+        // Während des Ladens keine "leer"-Meldung, sonst blitzt sie beim Start auf.
+        let empty = (count == 0 && !self.rows.stale).then(|| self.empty(cx));
+        let mut keys = KeyContext::default();
+        keys.add("Root");
+        match self.active {
+            None => {
+                keys.add("list");
+                keys.add("idle");
+            }
+            Some(Field::Query) => keys.add("list"),
+            Some(_) => keys.add("edit"),
+        }
+        let main = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                uniform_list("samples", count, cx.processor(|this, range, _window, _cx| this.render_rows(range)))
-                    .track_scroll(&self.scroll)
-                    .flex_1(),
-            )
-            .child(div().px_3().py_1().text_color(rgb(0x8e8e93)).child(status))
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(LINE))
+            .child(div().h_3())
+            .children(detail)
+            .child(match empty {
+                Some(empty) => empty,
+                None => div().flex_1().min_h_0().flex().flex_col().child(cols).child(list),
+            })
+            .children(kits)
+            .child(div().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
+        div()
+            .track_focus(&self.focus)
+            .key_context(keys)
+            .on_action(cx.listener(Self::next))
+            .on_action(cx.listener(Self::prev))
+            .on_action(cx.listener(Self::play))
+            .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::submit))
+            .on_key_down(cx.listener(Self::key_down))
+            // Klick daneben verlässt das Textfeld; Felder und Zeilen setzen danach ihr eigenes.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.set_active(None, cx)))
+            .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drag_end))
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_2()
+            .gap_2()
+            .font_family("Segoe UI")
+            .text_size(px(13.))
+            .bg(rgb(BG))
+            .text_color(rgb(INK))
+            .child(header)
+            .child(div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(main))
     }
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+    gpui_platform::application().with_assets(Assets).run(|cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("down", Next, Some("list")),
+            KeyBinding::new("up", Prev, Some("list")),
+            KeyBinding::new("enter", Play, Some("list")),
+            KeyBinding::new("space", Play, Some("idle")),
+            KeyBinding::new("enter", Submit, Some("edit")),
+            KeyBinding::new("escape", Escape, Some("Root")),
+            KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+        ]);
+        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(720.), px(520.))),
                 titlebar: Some(TitlebarOptions { title: Some("rusampl".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_, cx| {
-                cx.new(|cx| {
-                    let mut root = Root::default();
-                    root.load(cx);
-                    root
-                })
+            |window, cx| {
+                let root = cx.new(Root::new);
+                root.read(cx).focus.clone().focus(window, cx);
+                root
             },
         )
         .detach_and_log_err(cx);
@@ -191,8 +867,39 @@ mod tests {
         let mut rows = Rows::default();
         let old = rows.restart();
         let new = rows.restart();
-        assert!(rows.apply(new, vec![entry("neu.wav")]));
-        assert!(!rows.apply(old, vec![entry("alt.wav")]));
+        assert_eq!(rows.apply(new, vec![entry("neu.wav")], None, false), Some(None));
+        assert_eq!(rows.apply(old, vec![entry("alt.wav")], None, false), None);
         assert_eq!(rows.entries, vec![entry("neu.wav")]);
+    }
+
+    #[test]
+    fn keep_reload_follows_the_selection_made_while_loading() {
+        let mut rows = Rows::default();
+        let g = rows.restart();
+        rows.apply(g, vec![entry("a.wav"), entry("b.wav")], None, false);
+        let g = rows.restart();
+        // Gewählt war beim Ladebeginn a, inzwischen b (Index 1); neu steht davor eine Datei.
+        let new = vec![entry("0.wav"), entry("a.wav"), entry("b.wav")];
+        assert_eq!(rows.apply(g, new, Some(1), true), Some(Some(2)));
+        let g = rows.restart();
+        assert_eq!(rows.apply(g, vec![entry("a.wav")], Some(2), true), Some(None));
+    }
+
+    #[test]
+    fn keys_without_text_leave_the_field_unchanged() {
+        let mut text = String::from("ab");
+        assert!(!edit(&mut text, "left", None));
+        assert!(!edit(&mut text, "tab", Some("\t")));
+        assert!(edit(&mut text, "c", Some("c")));
+        assert!(edit(&mut text, "backspace", None));
+        assert_eq!(text, "ab");
+        assert!(!edit(&mut String::new(), "backspace", None));
+    }
+
+    #[test]
+    fn bpm_range_is_open_on_an_empty_side() {
+        assert_eq!(bpm_range("", " "), None);
+        assert_eq!(bpm_range("120", ""), Some((120.0, f64::MAX)));
+        assert_eq!(bpm_range("", "99,5"), Some((0.0, 99.5)));
     }
 }

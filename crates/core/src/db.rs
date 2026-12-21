@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use std::path::Path;
 
 /// Migrationen in Reihenfolge; Index + 1 = `user_version` nach Anwendung.
@@ -75,18 +75,32 @@ pub fn open_in_memory() -> rusqlite::Result<Connection> {
 
 fn init(mut conn: Connection) -> rusqlite::Result<Connection> {
     // journal_mode liefert eine Zeile zurück, daher query_row.
-    conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+    // Der Wechsel zu WAL ruft den busy_timeout nicht auf, deshalb selbst wiederholen (bis ca. 5 s).
+    let mut tries = 0;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())) {
+            Err(e) if tries < 500 && e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            r => break r?,
+        }
+    }
     conn.pragma_update(None, "foreign_keys", true)?;
     migrate(&mut conn)?;
     Ok(conn)
 }
 
 fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    let current: usize = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i + 1)?;
+    let version = |c: &Connection| c.pragma_query_value(None, "user_version", |r| r.get::<_, usize>(0));
+    while version(conn)? < MIGRATIONS.len() {
+        // Schreibsperre vor dem Lesen: mehrere Verbindungen öffnen beim Start gleichzeitig.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = version(&tx)?;
+        if let Some(sql) = MIGRATIONS.get(current) {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", current + 1)?;
+        }
         tx.commit()?;
     }
     Ok(())
@@ -110,6 +124,23 @@ mod tests {
             .query_row("SELECT rowid FROM sample_fts WHERE sample_fts MATCH 'drum'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn simultaneous_first_opens_all_succeed() {
+        for _ in 0..20 {
+            let dir = temp_dir();
+            let p = dir.path().join("lib.db");
+            let go = std::sync::Barrier::new(4);
+            std::thread::scope(|s| {
+                for _ in 0..4 {
+                    s.spawn(|| {
+                        go.wait();
+                        open(&p).unwrap();
+                    });
+                }
+            });
+        }
     }
 
     #[test]

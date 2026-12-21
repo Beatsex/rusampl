@@ -250,17 +250,21 @@ fn for_each_entry(
     Ok(())
 }
 
-/// Wie `list`, aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
+/// Wie `list_filtered`, aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
 pub fn list_batched(
     conn: &Connection,
     query: &str,
+    favorites_only: bool,
+    tag: &str,
+    bpm: Option<(f64, f64)>,
+    key: &str,
     batch: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_batch: impl FnMut(Vec<Entry>),
 ) -> rusqlite::Result<()> {
     use std::sync::atomic::Ordering;
     let mut buf = Vec::with_capacity(batch);
-    for_each_entry(conn, query, false, "", None, "", |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, |e| {
         buf.push(e);
         if buf.len() == batch {
             on_batch(std::mem::replace(&mut buf, Vec::with_capacity(batch)));
@@ -305,12 +309,12 @@ mod tests {
         scan_folder(&mut conn, dir.path()).unwrap();
 
         let mut sizes = Vec::new();
-        list_batched(&conn, "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
+        list_batched(&conn, "", false, "", None, "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
         assert_eq!(sizes, [2, 1]);
 
         let cancel = AtomicBool::new(false);
         let mut batches = 0;
-        list_batched(&conn, "", 1, &cancel, |_| {
+        list_batched(&conn, "", false, "", None, "", 1, &cancel, |_| {
             batches += 1;
             cancel.store(true, Ordering::Relaxed);
         })

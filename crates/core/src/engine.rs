@@ -3,6 +3,7 @@
 use basedrop::{Collector, Handle, Shared};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::any::Any;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
@@ -108,12 +109,20 @@ impl Engine {
 
 /// Dekodiert `path` per symphonia zu interleaved Stereo bei `rate` (läuft nie im Callback).
 pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
-    let (stereo, src_rate) = decode(path)?;
-    Ok(resample(&stereo, src_rate, rate))
+    load_until(path, rate, &mut || false).map(Option::unwrap_or_default)
+}
+
+/// Wie `load`; liefert `None`, sobald `stop` (je Paket gefragt) wahr wird.
+fn load_until(path: &Path, rate: u32, stop: &mut dyn FnMut() -> bool) -> Result<Option<Vec<f32>>, String> {
+    Ok(decode_until(path, stop)?.map(|(stereo, src_rate)| resample(&stereo, src_rate, rate)))
 }
 
 /// Dekodiert `path` zu interleaved Stereo in der Samplerate der Datei (für den Export).
 pub fn decode(path: &Path) -> Result<(Vec<f32>, u32), String> {
+    decode_until(path, &mut || false).map(Option::unwrap_or_default)
+}
+
+fn decode_until(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Option<(Vec<f32>, u32)>, String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
     use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
@@ -144,6 +153,9 @@ pub fn decode(path: &Path) -> Result<(Vec<f32>, u32), String> {
     let (mut stereo, mut src_rate) = (Vec::new(), 0);
     let mut buf: Vec<f32> = Vec::new();
     while let Some(packet) = format.next_packet().map_err(|e| err(&e))? {
+        if stop() {
+            return Ok(None);
+        }
         if packet.track_id != track_id {
             continue;
         }
@@ -163,7 +175,7 @@ pub fn decode(path: &Path) -> Result<(Vec<f32>, u32), String> {
             Err(e) => return Err(err(&e)),
         }
     }
-    Ok((stereo, src_rate))
+    Ok(Some((stereo, src_rate)))
 }
 
 /// Wellenform-Peaks: `buckets` Maxima des Betrags (0..=1) über die ganze Datei, für den Canvas.
@@ -231,6 +243,13 @@ enum Ctl {
     Stop,
 }
 
+impl Ctl {
+    /// Macht `self` alle früheren Kommandos überflüssig? Ein Layer ersetzt nichts.
+    fn supersedes(&self) -> bool {
+        matches!(self, Ctl::Play(_, _, false) | Ctl::Stop)
+    }
+}
+
 /// Handle für die Oberfläche; die Arbeit passiert auf einem eigenen Thread (cpal-Streams sind
 /// nicht überall `Send`).
 pub struct Player {
@@ -264,6 +283,10 @@ impl Player {
     }
 
     pub fn play(&self, path: PathBuf, trim: Trim) {
+        // Bis das neue Sample dekodiert ist, gibt es keine Position (statt der des alten).
+        if let Ok(mut s) = self.started.lock() {
+            *s = None;
+        }
         let _ = self.tx.send(Ctl::Play(path, trim, false));
     }
 
@@ -300,8 +323,18 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
     let mut collector = Collector::new();
     let handle: Handle = collector.handle();
     let mut out: Option<Open> = None;
+    let mut pending = VecDeque::new();
     loop {
-        match rx.recv_timeout(idle) {
+        let msg = match pending.pop_front() {
+            Some(ctl) => Ok(ctl),
+            None => rx.recv_timeout(idle),
+        };
+        // Schneller Auswahlwechsel: nur das zuletzt Gewählte wird noch decodiert.
+        pending.extend(rx.try_iter());
+        if msg.is_ok() && pending.iter().any(Ctl::supersedes) {
+            continue;
+        }
+        match msg {
             Ok(Ctl::Play(path, trim, layer)) => {
                 if out.is_none() {
                     let (tx, cons) = RingBuffer::new(16);
@@ -312,8 +345,13 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
                     }
                 }
                 if let Some(o) = &mut out {
-                    match load(&path, o.rate) {
-                        Ok(data) => {
+                    let mut superseded = || {
+                        pending.extend(rx.try_iter());
+                        pending.iter().any(Ctl::supersedes)
+                    };
+                    match load_until(&path, o.rate, &mut superseded) {
+                        Ok(None) => {}
+                        Ok(Some(data)) => {
                             let s = Shared::new(&handle, Sample(data));
                             let cmd = if layer { Cmd::Layer(s, trim) } else { Cmd::Play(s, trim) };
                             if o.tx.push(cmd).is_ok() && !layer {
@@ -344,6 +382,23 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_play_or_stop_supersedes_earlier_commands() {
+        let play = |layer| Ctl::Play(PathBuf::new(), Trim::default(), layer);
+        assert!(play(false).supersedes());
+        assert!(Ctl::Stop.supersedes());
+        assert!(!play(true).supersedes());
+    }
+
+    #[test]
+    fn superseded_decoding_stops_and_yields_nothing() {
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 441);
+        assert!(load_until(&p, 44100, &mut || true).unwrap().is_none());
+        assert!(load_until(&p, 44100, &mut || false).unwrap().is_some());
+    }
     use crate::testutil::{temp_dir, write_wav};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
