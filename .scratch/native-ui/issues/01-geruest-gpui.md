@@ -4,8 +4,8 @@
 
 **Blocked by:** –
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `cargo run -p rusampl-app` öffnet ein leeres Fenster
-- [ ] Release-Profil (lto thin, codegen-units 4, panic abort, strip) und `fast`-Profil gesetzt
-- [ ] Tauri-App baut weiterhin
+- [x] `cargo run -p rusampl-app` öffnet ein leeres Fenster
+- [x] Release-Profil (lto thin, codegen-units 4, panic abort, strip) und `fast`-Profil gesetzt
+- [x] Tauri-App baut weiterhin
