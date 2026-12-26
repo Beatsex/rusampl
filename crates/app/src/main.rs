@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod detail;
 mod folders;
+mod glass;
 mod kits;
 mod layout;
 
@@ -803,6 +804,7 @@ fn columns(name: String, tags: String, info: String, secs: String) -> [Div; 4] {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let glass = glass::running(window);
         let count = self.rows.entries.len();
         let status = self.error.clone().unwrap_or_else(|| format!("{count} Samples"));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
@@ -836,6 +838,9 @@ impl Render for Root {
         let kits = self.kits.open.then(|| (self.divider(Pane::Kits, cx), self.kit_view(cx).h(px(kits_h))));
         let sidebar_w = self.pane(Pane::Sidebar, window);
         let detail = self.detail_view(window, cx);
+        if detail.is_none() {
+            glass::lens(window, None);
+        }
         // Während des Ladens keine "leer"-Meldung, sonst blitzt sie beim Start auf.
         let empty = (count == 0 && !self.rows.stale).then(|| self.empty(cx));
         let mut keys = KeyContext::default();
@@ -858,7 +863,7 @@ impl Render for Root {
             .flex_col()
             .overflow_hidden()
             .rounded_lg()
-            .bg(rgb(PANEL))
+            .bg(glass::surface(PANEL, glass, 0x59))
             .border_1()
             .border_color(rgb(LINE))
             .child(div().h_3())
@@ -900,7 +905,7 @@ impl Render for Root {
             .p_2()
             .gap_2()
             .text_size(px(13.))
-            .bg(rgb(BG))
+            .bg(glass::surface(BG, glass, 0x40))
             .text_color(rgb(INK))
             .child(header)
             .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main))
@@ -931,6 +936,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                glass::attach(window);
                 let root = cx.new(Root::new);
                 root.read(cx).focus.clone().focus(window, cx);
                 root
