@@ -1,0 +1,141 @@
+import RusamplCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+private let formats: [(String, ExportFormat)] = [
+    ("WAV 24", .wav24), ("WAV 16", .wav16), ("WAV 32f", .wav32f), ("FLAC", .flac), ("Original", .original),
+]
+
+/// Kits, Kategorien, Pads und Export.
+struct KitView: View {
+    @Bindable var model: AppModel
+    @State private var newKit = ""
+    @State private var newCategory = ""
+    @State private var category = ""
+    @State private var dest = ""
+    @State private var format = 0
+    @State private var normalize = false
+    @State private var picking: Picking?
+
+    private enum Picking { case cover, dest }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                kitRow
+                HStack {
+                    Picker("Kategorie", selection: $category) {
+                        ForEach(model.categories, id: \.self) { Text($0).tag($0) }
+                    }
+                    .frame(width: 200)
+                    Button("+ Sample") { model.addPad(category: category) }
+                    TextField("Neue Kategorie ⏎", text: $newCategory).frame(width: 140).onSubmit {
+                        model.addCategory(newCategory)
+                        newCategory = ""
+                    }
+                }
+                exportRow
+                if !model.exportResult.isEmpty { Text(model.exportResult).foregroundStyle(.secondary) }
+                HStack(alignment: .top) { cover }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .top)], alignment: .leading) {
+                    ForEach(Array(model.pads.enumerated()), id: \.element.id) { i, pad in padView(i, pad) }
+                }
+                // Pads auch per Taste, wenn der Fokus auf einem liegt; nicht über den Textfeldern.
+                .onKeyPress(characters: .alphanumerics) { press in
+                    press.modifiers.isEmpty && model.tapKey(press.characters) ? .handled : .ignored
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+            .padding(8)
+        }
+        .onChange(of: model.categories, initial: true) {
+            if !model.categories.contains(category) { category = model.categories.first ?? "" }
+        }
+        .fileImporter(
+            isPresented: Binding(get: { picking != nil }, set: { if !$0 { picking = nil } }),
+            allowedContentTypes: picking == .cover ? [.png, .jpeg, .webP] : [.folder]
+        ) { result in
+            // `picking` ist hier schon zurückgesetzt; die Art steht im Ergebnis.
+            guard case .success(let url) = result else { return }
+            if url.hasDirectoryPath { dest = url.path } else { model.setCover(url.path) }
+        }
+    }
+
+    private var kitRow: some View {
+        HStack {
+            Picker("Kit", selection: Binding(get: { model.kit }, set: { if let id = $0 { model.selectKit(id) } })) {
+                ForEach(model.kits) { Text($0.name).tag(Int64?.some($0.id)) }
+            }
+            .frame(width: 220)
+            TextField("Kit umbenennen ⏎", text: $model.kitName).frame(width: 150).onSubmit { model.renameKit() }
+            TextField("Neues Kit ⏎", text: $newKit).frame(width: 130).onSubmit {
+                model.createKit(newKit)
+                newKit = ""
+            }
+            Button("Cover …") { picking = .cover }.disabled(model.kit == nil)
+        }
+    }
+
+    private var exportRow: some View {
+        HStack {
+            TextField("Zielordner", text: $dest).frame(minWidth: 140)
+            Button("…") { picking = .dest }.accessibilityLabel("Zielordner wählen")
+            Picker("Format", selection: $format) {
+                ForEach(formats.indices, id: \.self) { Text(formats[$0].0).tag($0) }
+            }
+            .frame(width: 150)
+            Toggle("-1 dBFS", isOn: $normalize)
+            Button("Exportieren") { model.export(to: dest, format: formats[format].1, normalize: normalize) }
+                .buttonStyle(.borderedProminent)
+            TextField("Vorlage Kit", text: $model.template).frame(width: 120).onSubmit { model.saveTemplates() }
+            TextField("Vorlage global: {name}", text: $model.globalTemplate).frame(width: 170).onSubmit { model.saveTemplates() }
+        }
+    }
+
+    @ViewBuilder private var cover: some View {
+        if let path = model.cover {
+            if let image = NSImage(contentsOfFile: path) {
+                Image(nsImage: image).resizable().scaledToFill().frame(width: 96, height: 96).clipShape(.rect(cornerRadius: 8)).help(path)
+            } else {
+                Text("Bild fehlt").foregroundStyle(.red)
+            }
+            Button("Cover entfernen", systemImage: "xmark") { model.setCover(nil) }.labelStyle(.iconOnly)
+        }
+    }
+
+    private func padView(_ i: Int, _ pad: Pad) -> some View {
+        let letter = i < padKeys.count ? String(Array(padKeys)[i]).uppercased() + "  " : ""
+        return VStack(alignment: .leading, spacing: 4) {
+            Button { model.tap(pad) } label: {
+                Text(letter + fileName(pad.path) + (pad.missing ? " (fehlt)" : "")).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .controlSize(.large)
+            .help(pad.path)
+            HStack {
+                Picker("Kategorie", selection: Binding(get: { pad.category }, set: { new in model.update(pad) { $0.category = new } })) {
+                    ForEach(model.categories, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                Button("Aus dem Kit entfernen", systemImage: "xmark") { model.removePad(pad) }.labelStyle(.iconOnly)
+            }
+            Stepper("Start \(Int((pad.start * 100).rounded())) %") {
+                model.update(pad) { $0.start = min($0.start + 0.05, $0.end) }
+            } onDecrement: {
+                model.update(pad) { $0.start -= 0.05 }
+            }
+            Stepper("Ende \(Int((pad.end * 100).rounded())) %") {
+                model.update(pad) { $0.end += 0.05 }
+            } onDecrement: {
+                model.update(pad) { $0.end -= 0.05 }
+            }
+            Stepper("Gain \(gainToDb(pad.gain), specifier: "%.1f") dB") {
+                model.update(pad) { $0.gain = dbToGain(min(gainToDb($0.gain) + 1, gainMax)) }
+            } onDecrement: {
+                model.update(pad) { $0.gain = dbToGain(max(gainToDb($0.gain) - 1, gainMin)) }
+            }
+        }
+        .padding(8)
+        .background(.quaternary, in: .rect(cornerRadius: 10))
+        .overlay { if pad.missing { RoundedRectangle(cornerRadius: 10).stroke(.red) } }
+    }
+}

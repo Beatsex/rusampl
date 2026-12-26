@@ -1,1 +1,7 @@
 target/
+
+# Von macos/build.sh erzeugt
+macos/.build/
+macos/build/
+macos/Sources/RusamplCore/Generated/
+macos/Sources/rusampl_ffiFFI/include/

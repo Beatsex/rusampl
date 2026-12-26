@@ -1,0 +1,24 @@
+# Die Brücke zur Swift-Oberfläche (macos/), ADR 0004. Eigener Workspace wie rf-mac in rustyfiles:
+# UniFFI fängt Panics ab und liest die Symbole, beides verträgt sich nicht mit panic=abort/strip der Wurzel.
+[workspace]
+
+[package]
+name = "rusampl-ffi"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "rusampl_ffi"
+crate-type = ["staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+
+[dependencies]
+rusampl-core = { path = "../core" }
+uniffi = { version = "0.33", features = ["cli"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
