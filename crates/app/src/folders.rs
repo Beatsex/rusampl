@@ -11,7 +11,7 @@ use gpui::{
 use rusampl_core::scan::{self, Folder};
 use rusampl_core::watch;
 
-use crate::{file_name, icon, open_db, tip, Root, DIM, HOVER, INK, ROW_H, SELECT};
+use crate::{file_name, icon, open_db, tip, Root, DIM, HOVER, INK, ROW_H, SELECT, selection_bar, FAINT};
 
 pub struct Folders {
     /// Der Baum ist ein einziger Tab-Halt; darin laufen die Pfeiltasten, auch zu weggescrollten Zeilen.
@@ -209,6 +209,7 @@ impl Root {
                     .when(cursor, |r| r.aria_active_descendant())
                     .border_1()
                     .border_color(if cursor { rgb(INK) } else { rgba(0) })
+                    .relative()
                     .h(ROW_H)
                     .w_full()
                     .flex()
@@ -219,7 +220,7 @@ impl Root {
                     .rounded_md()
                     .cursor_pointer()
                     .when(!selected, |d| d.hover(|s| s.bg(rgba(HOVER))))
-                    .when(selected, |d| d.bg(rgba(SELECT)))
+                    .when(selected, |d| d.bg(rgba(SELECT)).child(selection_bar()))
                     .tooltip(tip(d.path.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -235,7 +236,7 @@ impl Root {
                             .h_full()
                             .flex()
                             .items_center()
-                            .children(arrow.map(|a| icon(a, DIM)))
+                            .children(arrow.map(|a| icon(a, FAINT)))
                             .when(d.children, |a| {
                                 a.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -244,6 +245,7 @@ impl Root {
                                 }))
                             }),
                     )
+                    .child(icon("folder", 0xf2b33d))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(label(&d.path)))
                     .when(d.depth == 0, |line| {
                         line.child(

@@ -18,7 +18,7 @@ use gpui::{
     Role, Toggled,
     actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
-    SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use rusampl_core::engine::Player;
 use rusampl_core::rusqlite::Connection;
@@ -27,22 +27,27 @@ use layout::Pane;
 use scan::Entry;
 
 const BATCH: usize = 500;
-const ROW_H: Pixels = px(28.);
+const ROW_H: Pixels = px(30.);
 const DEBOUNCE: Duration = Duration::from_millis(120);
 
-// Farben wie in rustyfiles (dunkel, lila Akzent). Ebenen: Fenster < Fläche < Knopf; Eingaben liegen vertieft.
-pub const BG: u32 = 0x171717;
-pub const PANEL: u32 = 0x202020;
-pub const CARD: u32 = 0x2c2c2c;
-pub const FIELD: u32 = 0x151515;
-pub const LINE: u32 = 0x383838;
-pub const INK: u32 = 0xececec;
-pub const DIM: u32 = 0x9a9a9a;
+// Dunkle Palette von rustyfiles, deckend gerechnet: flache, fast schwarze Flächen, feine Linien, drei Textstufen.
+pub const BG: u32 = 0x1c1c1c;
+pub const PANEL: u32 = 0x181818;
+pub const CARD: u32 = 0x262626;
+pub const FIELD: u32 = 0x141414;
+pub const LINE: u32 = 0x2c2c2c;
+pub const INK: u32 = 0xf0f0f0;
+pub const DIM: u32 = 0xb0b0b0;
+pub const FAINT: u32 = 0x808080;
 pub const ACC: u32 = 0xbba6e6;
 pub const ACC_TEXT: u32 = 0x1b1426;
 pub const BAD: u32 = 0xff99a4;
 pub const HOVER: u32 = 0xffffff0f;
-pub const SELECT: u32 = 0xffffff12;
+pub const SELECT: u32 = 0xffffff16;
+/// Füllung ruhender Knöpfe.
+pub const TILE: u32 = 0xffffff0d;
+/// Eigene Titelleiste nur unter Windows; macOS behält seine Ampel-Knöpfe in der Systemleiste.
+const CUSTOM_TITLEBAR: bool = cfg!(windows);
 
 /// Die Symbole der Seitenleiste, in die exe eingebettet.
 struct Assets;
@@ -59,6 +64,11 @@ impl AssetSource for Assets {
             "chevron_right" => include_str!("../assets/chevron_right.svg"),
             "chevron_down" => include_str!("../assets/chevron_down.svg"),
             "close" => include_str!("../assets/close.svg"),
+            "music" => include_str!("../assets/music.svg"),
+            "search" => include_str!("../assets/search.svg"),
+            "minus" => include_str!("../assets/minus.svg"),
+            "square" => include_str!("../assets/square.svg"),
+            "copy" => include_str!("../assets/copy.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(svg.as_bytes())))
@@ -233,6 +243,48 @@ pub fn icon(name: &'static str, color: u32) -> Svg {
     svg().path(name).size(px(12.)).flex_none().text_color(rgb(color))
 }
 
+/// Kurzer Akzentbalken links an der gewählten Zeile, wie in rustyfiles; die Zeile muss `relative` sein.
+pub fn selection_bar() -> Div {
+    div().absolute().left_0().top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(rgb(ACC))
+}
+
+/// Titelleiste: Name zum Ziehen, rechts die Fensterknöpfe, die Windows selbst bedient.
+fn titlebar(maximized: bool) -> Div {
+    let caption = |id: &'static str, name: &'static str, area, hover: u32| {
+        div()
+            .id(id)
+            .w(px(46.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .hover(move |s| s.bg(rgba(hover)))
+            .window_control_area(area)
+            .child(icon(name, INK))
+    };
+    div()
+        .h(px(32.))
+        .flex_none()
+        .flex()
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(DIM))
+                .window_control_area(WindowControlArea::Drag)
+                .child(icon("wave", ACC))
+                .child("rusampl"),
+        )
+        .child(caption("min", "minus", WindowControlArea::Min, 0xffffff17))
+        .child(caption("max", if maximized { "copy" } else { "square" }, WindowControlArea::Max, 0xffffff17))
+        .child(caption("close", "close", WindowControlArea::Close, 0xc42b1cff))
+}
+
 /// Per Tab erreichbar (Enter und Leertaste lösen den Klick aus), für Screenreader benannt.
 /// Den sichtbaren Fokus zeigt der Rand, den das Element deshalb haben muss.
 pub fn tabbable(d: Stateful<Div>, role: Role, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -259,10 +311,10 @@ pub fn button(
         .rounded_md()
         .cursor_pointer()
         .border_1()
-        .border_color(if on { rgb(ACC) } else { rgb(LINE) })
-        .bg(if on { rgb(ACC) } else { rgb(CARD) })
+        .border_color(if on { rgb(ACC) } else { rgba(0xffffff14) })
+        .bg(if on { rgb(ACC) } else { rgba(TILE) })
         .text_color(if on { rgb(ACC_TEXT) } else { rgb(INK) })
-        .hover(move |s| s.border_color(rgb(if on { INK } else { ACC })))
+        .hover(move |s| if on { s.border_color(rgb(INK)) } else { s.bg(rgba(SELECT)) })
         .active(|s| s.opacity(0.7))
         .child(label.clone())
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -667,6 +719,7 @@ impl Root {
                     ))
                     .aria_selected(selected)
                     .when(selected, |d| d.aria_active_descendant())
+                    .relative()
                     .h(ROW_H)
                     .w_full()
                     .px_3()
@@ -675,7 +728,7 @@ impl Root {
                     .items_center()
                     .rounded_md()
                     .when(!selected, |d| d.hover(|s| s.bg(rgba(HOVER))))
-                    .when(selected, |d| d.bg(rgba(SELECT)))
+                    .when(selected, |d| d.bg(rgba(SELECT)).child(selection_bar()))
                     .when(e.missing, |d| d.opacity(0.7).line_through())
                     .tooltip(tip(e.path.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -696,6 +749,7 @@ impl Root {
                                 this.toggle_favorite(ix, cx)
                             })),
                     )
+                    .child(icon("music", 0xff9f0a))
                     .children(columns(file_name(&e.path), e.tags.join(", "), info, secs))
                     .into_any_element()
             })
@@ -730,7 +784,9 @@ impl Root {
             .child(nav("all", "wave", "Alle Samples", !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
             .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open, |d| d.text_color(rgb(ACC))))
+            .child(div().flex_none().px_3().pt_2().text_size(px(11.)).text_color(rgb(FAINT)).child("Ordner"))
             .child(self.folder_tree(cx))
+            .child(div().flex_none().mx_2().h(px(1.)).bg(rgb(LINE)))
             .child(nav("auto", "play", auto, false, cx, |this, _| this.auto = !this.auto))
             .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
     }
@@ -774,7 +830,7 @@ fn nav(
         .gap_2()
         .h(px(32.))
         .px_3()
-        .rounded_lg()
+        .rounded_full()
         .border_1()
         .border_color(rgba(0x00000000))
         .cursor_pointer()
@@ -812,7 +868,15 @@ impl Render for Root {
         let header = div()
             .gap_2()
             .flex()
-            .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).flex_1())
+            .child(
+                pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx))
+                    // Umgekehrte Reihenfolge stellt die Lupe vor den Text.
+                    .flex_row_reverse()
+                    .justify_end()
+                    .gap_2()
+                    .flex_1()
+                    .child(icon("search", FAINT)),
+            )
             .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
             .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
             .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
@@ -826,8 +890,9 @@ impl Render for Root {
             .flex()
             .items_center()
             .text_xs()
-            .text_color(rgb(DIM))
+            .text_color(rgb(FAINT))
             .child(div().flex_none().w(px(20.)))
+            .child(div().flex_none().w(px(12.)))
             .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into()));
         let list = uniform_list("samples", count, cx.processor(|this, range, _window, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
@@ -902,13 +967,21 @@ impl Render for Root {
             .size_full()
             .flex()
             .flex_col()
-            .p_2()
-            .gap_2()
             .text_size(px(13.))
             .bg(glass::surface(BG, glass, 0x40))
             .text_color(rgb(INK))
-            .child(header)
-            .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main))
+            .when(CUSTOM_TITLEBAR, |d| d.child(titlebar(window.is_maximized())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .p_2()
+                    .gap_2()
+                    .child(header)
+                    .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main)),
+            )
     }
 }
 
@@ -932,7 +1005,11 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.), px(520.))),
-                titlebar: Some(TitlebarOptions { title: Some("rusampl".into()), ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("rusampl".into()),
+                    appears_transparent: CUSTOM_TITLEBAR,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             |window, cx| {
