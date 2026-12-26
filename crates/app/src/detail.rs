@@ -18,7 +18,7 @@ use crate::{bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
-/// Jeder Eintrag ist rund 4 KB groß: höchstens etwa 2 MB.
+/// Jeder Eintrag ist rund 16 KB groß: höchstens etwa 8 MB.
 const CACHE_LEN: usize = 500;
 pub const GAIN_MIN: f32 = -24.0;
 pub const GAIN_MAX: f32 = 12.0;
@@ -36,10 +36,10 @@ pub fn gain_to_db(gain: f32) -> f32 {
 
 /// Zuletzt benutzte Wellenformen, neueste vorn; Schlüssel Pfad + Änderungszeit.
 #[derive(Default)]
-pub struct Cache(VecDeque<(String, SystemTime, Arc<Vec<f32>>)>);
+pub struct Cache(VecDeque<(String, SystemTime, Arc<Vec<[f32; 4]>>)>);
 
 impl Cache {
-    fn get(&mut self, path: &str, mtime: SystemTime) -> Option<Arc<Vec<f32>>> {
+    fn get(&mut self, path: &str, mtime: SystemTime) -> Option<Arc<Vec<[f32; 4]>>> {
         let ix = self.0.iter().position(|(p, t, _)| p == path && *t == mtime)?;
         let hit = self.0.remove(ix)?;
         let peaks = hit.2.clone();
@@ -47,7 +47,7 @@ impl Cache {
         Some(peaks)
     }
 
-    fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<f32>>) {
+    fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<[f32; 4]>>) {
         self.0.retain(|(p, _, _)| *p != path);
         self.0.push_front((path, mtime, peaks));
         self.0.truncate(CACHE_LEN);
@@ -62,7 +62,7 @@ enum Drag {
 }
 
 pub struct Detail {
-    peaks: Arc<Vec<f32>>,
+    peaks: Arc<Vec<[f32; 4]>>,
     cache: Arc<Mutex<Cache>>,
     task: Option<Task<()>>,
     /// Trim (Anteil der Datei) und Gain gelten nur für das Vorhören; die Datei bleibt unverändert.
@@ -93,14 +93,22 @@ impl Default for Detail {
     }
 }
 
-fn load_peaks(path: &str, cache: &Mutex<Cache>) -> Option<Arc<Vec<f32>>> {
+fn load_peaks(path: &str, cache: &Mutex<Cache>) -> Option<Arc<Vec<[f32; 4]>>> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     if let Some(hit) = cache.lock().ok()?.get(path, mtime) {
         return Some(hit);
     }
-    let peaks = Arc::new(engine::peaks(&PathBuf::from(path), BUCKETS).ok()?);
+    let peaks = Arc::new(engine::band_peaks(&PathBuf::from(path), BUCKETS).ok()?);
     cache.lock().ok()?.put(path.to_string(), mtime, peaks.clone());
     Some(peaks)
+}
+
+/// Bässe rot, Mitten grün, Höhen blau, wie die RGB-Wellenform von DJ-Programmen; das stärkste Band leuchtet voll.
+fn band_color(&[_, low, mid, high]: &[f32; 4]) -> u32 {
+    let top = low.max(mid).max(high).max(f32::EPSILON);
+    // Sockel, damit reines Blau auf dem dunklen Grund noch lesbar ist.
+    let channel = |v: f32| (64. + 191. * v / top) as u32;
+    channel(low) << 16 | channel(mid) << 8 | channel(high)
 }
 
 fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
@@ -244,8 +252,8 @@ impl Root {
                 let bar = |x: Pixels, y: Pixels, bw: Pixels, bh: Pixels| Bounds::new(point(b.origin.x + x, b.origin.y + y), size(bw, bh));
                 let step = w / peaks.len().max(1) as f32;
                 for (i, p) in peaks.iter().enumerate() {
-                    let ph = (h * *p).max(px(1.));
-                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(ACC)));
+                    let ph = (h * p[0]).max(px(1.));
+                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(band_color(p))));
                 }
                 window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba((FIELD << 8) | 0xd0)));
                 window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba((FIELD << 8) | 0xd0)));
