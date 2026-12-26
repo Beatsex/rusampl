@@ -2,14 +2,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{div, img, prelude::*, px, rgb, Context, Div, MouseButton, ObjectFit, Stateful};
+use gpui::{div, img, prelude::*, px, rgb, ClickEvent, Context, Div, MouseButton, ObjectFit, Role, Stateful, Toggled};
 use rusampl_core::engine::Trim;
 use rusampl_core::export::{self, Format};
 use rusampl_core::kit::{self, KitEntry};
 use rusampl_core::rusqlite::{self, Connection};
 
 use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
-use crate::{button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
+use crate::{tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
 
 const PAD_KEYS: &str = "1234567890qwertyuiop";
 const FORMATS: [(&str, Format); 5] = [
@@ -195,7 +195,9 @@ impl Root {
             .rounded_md()
             .object_fit(ObjectFit::Cover)
             .with_fallback(|| div().text_color(rgb(BAD)).child("Bild fehlt").into_any_element());
-        let remove = button("nocover", "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::set_cover(c, k, None))).child(icon("close", INK));
+        let remove = button("nocover", "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::set_cover(c, k, None)))
+            .child(icon("close", INK))
+            .aria_label("Cover entfernen");
         Some(div().flex_none().flex().items_start().gap_1().child(div().id("cover").size(px(96.)).child(picture).tooltip(tip(path))).child(remove))
     }
 
@@ -279,13 +281,14 @@ impl Root {
         let missing = if e.missing { " (fehlt)" } else { "" };
         let id = e.id;
         let mut row = |name: char, label: String, minus: Change, plus: Change| {
+            let what = label.split(' ').next().unwrap_or_default().to_string();
             div()
                 .flex()
                 .items_center()
                 .gap_1()
                 .child(div().flex_1().child(label))
-                .child(button(format!("{name}-{id}"), "−", false, cx, move |this, _, cx| this.save_entry(ix, minus, cx)))
-                .child(button(format!("{name}+{id}"), "+", false, cx, move |this, _, cx| this.save_entry(ix, plus, cx)))
+                .child(button(format!("{name}-{id}"), "−", false, cx, move |this, _, cx| this.save_entry(ix, minus, cx)).aria_label(format!("{what} verringern")))
+                .child(button(format!("{name}+{id}"), "+", false, cx, move |this, _, cx| this.save_entry(ix, plus, cx)).aria_label(format!("{what} erhöhen")))
         };
         let start_row = row('s', format!("Start {:.0} %", e.start * 100.), |v| v.start -= 0.05, |v| v.start = (v.start + 0.05).min(v.end));
         let end_row = row('e', format!("Ende {:.0} %", e.end * 100.), |v| v.end -= 0.05, |v| v.end += 0.05);
@@ -308,8 +311,11 @@ impl Root {
                 },
                 cx,
             );
-        });
-        let remove = button(format!("del-{id}"), "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::remove_entry(c, id))).child(icon("close", INK));
+        })
+        .aria_label(format!("Kategorie {}, wechseln", e.category));
+        let remove = button(format!("del-{id}"), "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::remove_entry(c, id)))
+            .child(icon("close", INK))
+            .aria_label("Aus dem Kit entfernen");
         let hit = div()
             .id(("hit", ix))
             .p_2()
@@ -322,6 +328,13 @@ impl Root {
             .when(!e.missing, |d| d.cursor_pointer().active(|s| s.bg(rgb(ACC)).text_color(rgb(ACC_TEXT))))
             .tooltip(tip(e.path.clone()))
             .child(format!("{key}{}{missing}", file_name(&e.path)))
+            // Enter/Leertaste spielen; die Maus spielt schon beim Drücken.
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if matches!(ev, ClickEvent::Keyboard(_)) {
+                    this.tap(ix);
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
@@ -329,6 +342,7 @@ impl Root {
                     cx.notify();
                 }),
             );
+        let hit = tabbable(hit, Role::Button, format!("Pad {} abspielen{missing}", file_name(&e.path)));
         div()
             .id(("pad", ix))
             .w(px(200.))
@@ -359,9 +373,11 @@ impl Root {
                     this.kits.result.clear();
                     this.reload_kits(cx);
                 })
+                .aria_toggled(if self.kits.current == Some(id) { Toggled::True } else { Toggled::False })
             })
             .collect();
         let category = self.kits.categories.get(self.kits.category).cloned().unwrap_or_default();
+        let category_name = format!("Neue Pads in Kategorie {category}, wechseln");
         let pads: Vec<_> = self.kits.entries.iter().enumerate().map(|(ix, e)| self.pad(ix, e, cx)).collect();
         let row = || div().flex().flex_wrap().items_center().gap_2();
         let cover = self.cover_view(cx);
@@ -389,7 +405,8 @@ impl Root {
                     .child(button("addcat", category, false, cx, |this, _, _| {
                         this.kits.category = (this.kits.category + 1) % this.kits.categories.len().max(1);
                     })
-                    .child(icon("chevron_right", DIM)))
+                    .child(icon("chevron_right", DIM))
+                    .aria_label(category_name))
                     .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
                     .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx)),
             ))
@@ -400,11 +417,13 @@ impl Root {
                     .child(self.field(Field::Dest, "Zielordner", 190., cx))
                     .child(button("pick", "…", false, cx, |this, _, cx| {
                         this.pick_path(false, cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
-                    }))
+                    })
+                    .aria_label("Zielordner wählen"))
                     .child(button("fmt", FORMATS[self.kits.format].0, false, cx, |this, _, _| {
                         this.kits.format = (this.kits.format + 1) % FORMATS.len();
                     })
-                    .child(icon("chevron_right", DIM)))
+                    .child(icon("chevron_right", DIM))
+                    .aria_label(format!("Format {}, wechseln", FORMATS[self.kits.format].0)))
                     .child(button("norm", "-1 dBFS", self.kits.normalize, cx, |this, _, _| this.kits.normalize = !this.kits.normalize))
                     .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
                     .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
