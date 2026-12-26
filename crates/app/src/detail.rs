@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, Context, Div, FontWeight, MouseButton,
+    canvas, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px, quad, rgb, rgba, size, BorderStyle, Bounds, Context, Div, Edges, FontWeight, MouseButton,
     KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, Task, Window,
 };
 use rusampl_core::engine::{self, Trim};
@@ -129,6 +129,38 @@ fn nudge_trim((start, end): (f32, f32), key: &str, shift: bool) -> Option<(f32, 
         _ => return None,
     };
     Some(if shift { (start, (end + step).clamp(start, 1.0)) } else { ((start + step).clamp(0.0, end), end) })
+}
+
+const PILL_W: Pixels = px(7.);
+const PILL_STEP: Pixels = px(9.);
+
+/// Fasst die Peaks zu höchstens `n` Säulen zusammen; je Säule und Band zählt das Maximum.
+fn capsules(peaks: &[[f32; 4]], n: usize) -> Vec<[f32; 4]> {
+    let n = n.min(peaks.len());
+    (0..n)
+        .map(|i| {
+            let chunk = &peaks[i * peaks.len() / n..(i + 1) * peaks.len() / n];
+            chunk.iter().fold([0.0f32; 4], |a, p| std::array::from_fn(|b| a[b].max(p[b])))
+        })
+        .collect()
+}
+
+/// Eine Säule als Glaslinse mit den Werten aus rustyfiles (LensLook::regular): weiße Tönung 0,10,
+/// Licht von links oben (0,35), Schatten rechts unten (0,2) und darunter (0,22).
+// shortcut: GPUI kann im Fenster nicht weichzeichnen oder brechen; das Glas ist nur gemalt.
+fn paint_glass(window: &mut Window, b: Bounds<Pixels>, color: u32) {
+    let tint = |alpha: u32| rgba((color << 8) | alpha);
+    let radius = b.size.width / 2.;
+    let edges = |top: f32, right: f32, bottom: f32, left: f32| Edges { top: px(top), right: px(right), bottom: px(bottom), left: px(left) };
+    let clear = rgba(0);
+    let shadow = Bounds::new(b.origin + point(px(0.), px(1.5)), b.size);
+    window.paint_quad(quad(shadow, radius, rgba(0x00000038), px(0.), clear, BorderStyle::Solid));
+    let body = linear_gradient(180., linear_color_stop(tint(0xd9), 0.), linear_color_stop(tint(0x8c), 1.));
+    window.paint_quad(quad(b, radius, body, edges(0., 1., 1., 0.), rgba(0x00000033), BorderStyle::Solid));
+    window.paint_quad(quad(b, radius, rgba(0xffffff1a), edges(1., 0., 0., 1.), rgba(0xffffff59), BorderStyle::Solid));
+    let gloss = Bounds::new(b.origin + point(px(1.5), px(1.5)), size(px(2.), b.size.height * 0.45));
+    let shine = linear_gradient(180., linear_color_stop(rgba(0xffffffa6), 0.), linear_color_stop(rgba(0xffffff00), 1.));
+    window.paint_quad(quad(gloss, px(1.), shine, px(0.), clear, BorderStyle::Solid));
 }
 
 fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
@@ -292,10 +324,11 @@ impl Root {
             move |b, _, window, _| {
                 let (w, h) = (b.size.width, b.size.height);
                 let bar = |x: Pixels, y: Pixels, bw: Pixels, bh: Pixels| Bounds::new(point(b.origin.x + x, b.origin.y + y), size(bw, bh));
-                let step = w / peaks.len().max(1) as f32;
-                for (i, p) in peaks.iter().enumerate() {
-                    let ph = (h * p[0]).max(px(1.));
-                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(band_color(p))));
+                let pills = capsules(&peaks, (w / PILL_STEP) as usize);
+                let step = w / pills.len().max(1) as f32;
+                for (i, p) in pills.iter().enumerate() {
+                    let ph = (h * p[0]).max(PILL_W);
+                    paint_glass(window, bar(step * i as f32, (h - ph) / 2., PILL_W, ph), band_color(p));
                 }
                 window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba((FIELD << 8) | 0xd0)));
                 window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba((FIELD << 8) | 0xd0)));
@@ -424,6 +457,14 @@ mod tests {
         assert_eq!(nudge_trim((0.5, 0.5), "right", false), Some((0.5, 0.5)));
         assert_eq!(nudge_trim((0.0, 0.5), "right", true), Some((0.0, 0.51)));
         assert_eq!(nudge_trim((0.0, 1.0), "enter", false), None);
+    }
+
+    #[test]
+    fn capsules_keep_every_peak() {
+        let peaks = [[0.1, 0.0, 0.0, 0.0], [0.9, 0.2, 0.0, 0.0], [0.3, 0.0, 0.5, 0.0], [0.2, 0.0, 0.0, 0.7]];
+        assert_eq!(capsules(&peaks, 2), [[0.9, 0.2, 0.0, 0.0], [0.3, 0.0, 0.5, 0.7]]);
+        assert_eq!(capsules(&peaks, 99).len(), 4);
+        assert!(capsules(&[], 10).is_empty());
     }
 
     #[test]
