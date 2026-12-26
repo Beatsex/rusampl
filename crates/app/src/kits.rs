@@ -9,7 +9,7 @@ use rusampl_core::kit::{self, KitEntry};
 use rusampl_core::rusqlite::{self, Connection};
 
 use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
-use crate::{button, file_name, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, LINE};
+use crate::{button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
 
 const PAD_KEYS: &str = "1234567890qwertyuiop";
 const FORMATS: [(&str, Format); 5] = [
@@ -195,7 +195,7 @@ impl Root {
             .rounded_md()
             .object_fit(ObjectFit::Cover)
             .with_fallback(|| div().text_color(rgb(BAD)).child("Bild fehlt").into_any_element());
-        let remove = button("nocover", "×", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::set_cover(c, k, None)));
+        let remove = button("nocover", "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::set_cover(c, k, None))).child(icon("close", INK));
         Some(div().flex_none().flex().items_start().gap_1().child(div().id("cover").size(px(96.)).child(picture).tooltip(tip(path))).child(remove))
     }
 
@@ -309,14 +309,14 @@ impl Root {
                 cx,
             );
         });
-        let remove = button(format!("del-{id}"), "×", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::remove_entry(c, id)));
+        let remove = button(format!("del-{id}"), "", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::remove_entry(c, id))).child(icon("close", INK));
         let hit = div()
             .id(("hit", ix))
             .p_2()
             .rounded_md()
             .overflow_hidden()
             .whitespace_nowrap()
-            .bg(rgb(BG))
+            .bg(rgb(CARD))
             .border_1()
             .border_color(rgb(LINE))
             .when(!e.missing, |d| d.cursor_pointer().active(|s| s.bg(rgb(ACC)).text_color(rgb(ACC_TEXT))))
@@ -337,7 +337,7 @@ impl Root {
             .flex()
             .flex_col()
             .rounded_lg()
-            .bg(rgb(CARD))
+            .bg(rgb(BG))
             .border_1()
             .border_color(if e.missing { rgb(BAD) } else { rgb(LINE) })
             .child(hit)
@@ -375,35 +375,53 @@ impl Root {
             .flex_col()
             .border_t_1()
             .border_color(rgb(LINE))
-            .child(
+            .child(group(
+                "Kit",
                 row()
                     .children(chips)
-                    .child(self.field(Field::KitName, "Kit umbenennen ⏎", 130., cx))
+                    .child(self.field(Field::KitName, "Kit umbenennen ⏎", 140., cx))
                     .child(self.field(Field::NewKit, "Neues Kit ⏎", 110., cx))
-                    .child(button("addcat", format!("{category} ▸"), false, cx, |this, _, _| {
-                        this.kits.category = (this.kits.category + 1) % this.kits.categories.len().max(1);
-                    }))
-                    .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
-                    .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx))
                     .child(button("setcover", "Cover …", false, cx, |this, _, cx| this.pick_cover(cx))),
-            )
-            .child(
+            ))
+            .child(group(
+                "Pads",
+                row()
+                    .child(button("addcat", category, false, cx, |this, _, _| {
+                        this.kits.category = (this.kits.category + 1) % this.kits.categories.len().max(1);
+                    })
+                    .child(icon("chevron_right", DIM)))
+                    .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
+                    .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx)),
+            ))
+            // Exportieren steht vor den Vorlagen, damit es beim Umbrechen nicht allein in eine Zeile rutscht.
+            .child(group(
+                "Export",
                 row()
                     .child(self.field(Field::Dest, "Zielordner", 190., cx))
                     .child(button("pick", "…", false, cx, |this, _, cx| {
                         this.pick_path(false, cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
                     }))
-                    .child(button("fmt", format!("{} ▸", FORMATS[self.kits.format].0), false, cx, |this, _, _| {
+                    .child(button("fmt", FORMATS[self.kits.format].0, false, cx, |this, _, _| {
                         this.kits.format = (this.kits.format + 1) % FORMATS.len();
-                    }))
+                    })
+                    .child(icon("chevron_right", DIM)))
                     .child(button("norm", "-1 dBFS", self.kits.normalize, cx, |this, _, _| this.kits.normalize = !this.kits.normalize))
+                    .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
                     .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
-                    .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx))
-                    .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx))),
-            )
+                    .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx)),
+            ))
             .child(div().text_color(rgb(DIM)).child(self.kits.result.clone()))
             .child(row().items_start().children(cover).children(pads))
     }
+}
+
+/// Beschriftete Zeile der Kit-Ansicht.
+fn group(label: &'static str, controls: Div) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .child(div().w(px(48.)).flex_none().py(px(4.)).text_color(rgb(DIM)).child(label))
+        .child(controls.flex_1().min_w_0())
 }
 
 fn open_and(job: impl FnOnce(&Connection) -> rusqlite::Result<()>) -> Result<(), String> {

@@ -14,7 +14,7 @@ use rusampl_core::engine::{self, Trim};
 use rusampl_core::{analysis, mark};
 
 use crate::layout::Pane;
-use crate::{bpm_text, button, file_name, Field, Root, ACC, CARD, DIM, INK, LINE};
+use crate::{bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
@@ -247,8 +247,8 @@ impl Root {
                     let ph = (h * *p).max(px(1.));
                     window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(ACC)));
                 }
-                window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba(0x262626d0)));
-                window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba(0x262626d0)));
+                window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba((FIELD << 8) | 0xd0)));
+                window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba((FIELD << 8) | 0xd0)));
                 // Trim-Griffe mit Fähnchen oben, damit sie greifbar aussehen.
                 window.paint_quad(fill(bar(w * start, px(0.), px(2.), h), rgb(INK)));
                 window.paint_quad(fill(bar(w * start, px(0.), px(9.), px(9.)), rgb(INK)));
@@ -274,7 +274,7 @@ impl Root {
         )
         .size_full();
 
-        let wave_area = div().h(px(self.pane(Pane::Wave, window))).flex_none().p_2().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
+        let wave_area = div().h(px(self.pane(Pane::Wave, window))).flex_none().p_2().rounded_lg().bg(rgb(FIELD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 if this.selected.is_none() {
@@ -303,7 +303,7 @@ impl Root {
             .into_iter()
             .map(|tag| {
                 let path = path.clone();
-                button(format!("tag-{tag}"), format!("{tag}  ×"), false, cx, move |this, _, cx| {
+                button(format!("tag-{tag}"), tag.clone(), false, cx, move |this, _, cx| {
                     let (path, tag) = (path.clone(), tag.clone());
                     this.db(
                         cx,
@@ -311,6 +311,7 @@ impl Root {
                         |this, _, cx| this.load(Duration::ZERO, true, cx),
                     );
                 })
+                .child(icon("close", DIM))
             })
             .collect();
         let title = div()

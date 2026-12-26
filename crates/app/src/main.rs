@@ -16,7 +16,7 @@ use futures::{channel::mpsc, StreamExt};
 use gpui::{
     actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
-    SharedString, Stateful, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use rusampl_core::engine::Player;
 use rusampl_core::rusqlite::Connection;
@@ -28,11 +28,12 @@ const BATCH: usize = 500;
 const ROW_H: Pixels = px(28.);
 const DEBOUNCE: Duration = Duration::from_millis(120);
 
-// Farben wie in rustyfiles (dunkel, lila Akzent).
-pub const BG: u32 = 0x202020;
-pub const PANEL: u32 = 0x1c1c1c;
-pub const CARD: u32 = 0x262626;
-pub const LINE: u32 = 0x333333;
+// Farben wie in rustyfiles (dunkel, lila Akzent). Ebenen: Fenster < Fläche < Knopf; Eingaben liegen vertieft.
+pub const BG: u32 = 0x171717;
+pub const PANEL: u32 = 0x202020;
+pub const CARD: u32 = 0x2c2c2c;
+pub const FIELD: u32 = 0x151515;
+pub const LINE: u32 = 0x383838;
 pub const INK: u32 = 0xececec;
 pub const DIM: u32 = 0x9a9a9a;
 pub const ACC: u32 = 0xbba6e6;
@@ -52,6 +53,10 @@ impl AssetSource for Assets {
             "grid" => include_str!("../assets/grid.svg"),
             "play" => include_str!("../assets/play.svg"),
             "folder" => include_str!("../assets/folder.svg"),
+            "star_filled" => include_str!("../assets/star_filled.svg"),
+            "chevron_right" => include_str!("../assets/chevron_right.svg"),
+            "chevron_down" => include_str!("../assets/chevron_down.svg"),
+            "close" => include_str!("../assets/close.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(svg.as_bytes())))
@@ -221,6 +226,11 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// Symbol in Textgröße; SVG erbt die Textfarbe nicht.
+pub fn icon(name: &'static str, color: u32) -> Svg {
+    svg().path(name).size(px(12.)).flex_none().text_color(rgb(color))
+}
+
 /// Knopf oder Chip; `on` hebt den gewählten Zustand hervor.
 pub fn button(
     id: impl Into<SharedString>,
@@ -233,6 +243,9 @@ pub fn button(
     div()
         .id(id)
         .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
         .px_2()
         .py(px(3.))
         .rounded_md()
@@ -581,7 +594,7 @@ impl Root {
             .overflow_hidden()
             .whitespace_nowrap()
             .cursor_text()
-            .bg(rgb(CARD))
+            .bg(rgb(FIELD))
             .border_1()
             .border_color(if active { rgb(ACC) } else { rgb(LINE) })
             .text_color(rgb(color))
@@ -623,7 +636,7 @@ impl Root {
                     .rounded_md()
                     .when(!selected, |d| d.hover(|s| s.bg(rgba(HOVER))))
                     .when(selected, |d| d.bg(rgba(SELECT)))
-                    .when(e.missing, |d| d.opacity(0.5).line_through())
+                    .when(e.missing, |d| d.opacity(0.7).line_through())
                     .tooltip(tip(e.path.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_active(None, cx);
@@ -634,8 +647,7 @@ impl Root {
                             .id(("fav", ix))
                             .flex_none()
                             .w(px(20.))
-                            .text_color(if e.favorite { rgb(ACC) } else { rgb(DIM) })
-                            .child(if e.favorite { "★" } else { "☆" })
+                            .child(if e.favorite { icon("star_filled", ACC) } else { icon("star", DIM) })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_favorite(ix, cx)
@@ -674,7 +686,7 @@ impl Root {
             .gap_1()
             .child(nav("all", "wave", "Alle Samples", !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
-            .child(nav("kits", "grid", "Kits", self.kits.open, cx, |this, cx| this.toggle_kits(cx)))
+            .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open, |d| d.text_color(rgb(ACC))))
             .child(self.folder_tree(cx))
             .child(nav("auto", "play", auto, false, cx, |this, _| this.auto = !this.auto))
             .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
@@ -719,7 +731,7 @@ fn nav(
         .gap_2()
         .h(px(32.))
         .px_3()
-        .rounded_full()
+        .rounded_lg()
         .border_1()
         .border_color(rgba(0x00000000))
         .cursor_pointer()
@@ -751,7 +763,7 @@ impl Render for Root {
         let count = self.rows.entries.len();
         let status = self.error.clone().unwrap_or_else(|| format!("{count} Samples"));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
-        let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_full().flex().items_center();
+        let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_lg().flex().items_center();
         let header = div()
             .gap_2()
             .flex()
@@ -834,7 +846,6 @@ impl Render for Root {
             .flex_col()
             .p_2()
             .gap_2()
-            .font_family("Segoe UI")
             .text_size(px(13.))
             .bg(rgb(BG))
             .text_color(rgb(INK))

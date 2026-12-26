@@ -4,11 +4,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, Context, PromptLevel, Task, UniformListScrollHandle, Window};
+use gpui::{div, prelude::*, px, rgba, AnyElement, Context, PromptLevel, Task, UniformListScrollHandle, Window};
 use rusampl_core::scan::{self, Folder};
 use rusampl_core::watch;
 
-use crate::{file_name, open_db, tip, Root, DIM, HOVER, INK, ROW_H, SELECT};
+use crate::{file_name, icon, open_db, tip, Root, DIM, HOVER, ROW_H, SELECT};
 
 #[derive(Default)]
 pub struct Folders {
@@ -123,9 +123,9 @@ impl Root {
             .map(|(ix, d)| {
                 let selected = f.current.as_ref() == Some(&d.path);
                 let arrow = match (d.children, f.open.contains(&d.path)) {
-                    (false, _) => "",
-                    (true, false) => "▸",
-                    (true, true) => "▾",
+                    (false, _) => None,
+                    (true, false) => Some("chevron_right"),
+                    (true, true) => Some("chevron_down"),
                 };
                 let (open, select, remove) = (d.path.clone(), d.path.clone(), d.path.clone());
                 // Element-IDs nach Index: verschachtelte Library-Ordner zeigen denselben Pfad zweimal.
@@ -156,8 +156,7 @@ impl Root {
                             .h_full()
                             .flex()
                             .items_center()
-                            .text_color(rgb(DIM))
-                            .child(arrow)
+                            .children(arrow.map(|a| icon(a, DIM)))
                             .when(d.children, |a| {
                                 a.on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -173,9 +172,12 @@ impl Root {
                                 .id(("remove", ix))
                                 .flex_none()
                                 .px_1()
-                                .text_color(rgb(DIM))
-                                .hover(|s| s.text_color(rgb(INK)))
-                                .child("×")
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .rounded_md()
+                                .hover(|s| s.bg(rgba(HOVER)))
+                                .child(icon("close", DIM))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.remove_folder(remove.clone(), window, cx);
