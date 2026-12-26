@@ -873,13 +873,11 @@ impl Render for Root {
             .gap_2()
             .flex()
             .child(
-                pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx))
-                    // Umgekehrte Reihenfolge stellt die Lupe vor den Text.
-                    .flex_row_reverse()
-                    .justify_end()
-                    .gap_2()
+                div()
                     .flex_1()
-                    .child(icon("search", FAINT)),
+                    .relative()
+                    .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).w_full().pl(px(34.)))
+                    .child(icon("search", FAINT).absolute().left(px(12.)).top(px(11.))),
             )
             .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
             .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
@@ -894,7 +892,7 @@ impl Render for Root {
             .flex()
             .items_center()
             .text_xs()
-            .text_color(rgb(FAINT))
+            .text_color(rgb(DIM))
             .child(div().flex_none().w(px(20.)))
             .child(div().flex_none().w(px(12.)))
             .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into()));
