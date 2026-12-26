@@ -322,9 +322,9 @@ impl Root {
         .detach();
     }
 
-    /// Ordnerauswahl des Systems; `done` bekommt den gewählten Ordner.
-    pub fn pick_folder(&mut self, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    /// Auswahldialog des Systems für eine Datei (`files`) oder einen Ordner; `done` bekommt den gewählten Pfad.
+    pub fn pick_path(&mut self, files: bool, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files, directories: !files, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(dir) = paths.into_iter().next() else { return };
@@ -379,7 +379,7 @@ impl Root {
 
     /// Die Tauri-App hat keinen Weg, Ordner aufzunehmen; ohne ihn bliebe die native Library leer.
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        self.pick_folder(cx, |this, dir, cx| {
+        self.pick_path(false, cx, |this, dir, cx| {
             this.error = Some(format!("Scanne {} …", dir.display()));
             this.db(
                 cx,

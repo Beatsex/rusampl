@@ -13,7 +13,7 @@ Ein Ordner, den der Nutzer in die Library aufgenommen hat; alle Audiodateien dar
 _Avoid_: Wurzel, Quelle, Watch-Ordner
 
 **Kit**:
-Eine benannte Sammlung von Samples, nach Kategorien sortiert, zum Weitergeben an andere. Gilt für Drums ebenso wie One-Shots von Instrumenten, FX oder Vocals. Ein exportierter Kit ist ein Ordner mit je einem Unterordner pro Kategorie.
+Eine benannte Sammlung von Samples, nach Kategorien sortiert, zum Weitergeben an andere. Gilt für Drums ebenso wie One-Shots von Instrumenten, FX oder Vocals. Ein exportierter Kit ist ein Ordner mit je einem Unterordner pro Kategorie. Ein optionales Cover-Bild liegt im Export als `cover.<Endung>` daneben.
 _Avoid_: Soundkit, Drum-Kit, Pack
 
 **Kit-Eintrag**:

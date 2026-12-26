@@ -36,6 +36,27 @@ pub fn kits(conn: &Connection) -> rusqlite::Result<Vec<(i64, String)>> {
     conn.prepare("SELECT id, name FROM kit ORDER BY id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
 }
 
+pub const COVER_EXT: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+/// Cover-Bild setzen; `None` entfernt es.
+pub fn set_cover(conn: &Connection, kit: i64, path: Option<&str>) -> rusqlite::Result<()> {
+    let is_image = |p: &str| {
+        let ext = std::path::Path::new(p).extension().and_then(|x| x.to_str());
+        ext.is_some_and(|x| COVER_EXT.iter().any(|c| x.eq_ignore_ascii_case(c)))
+    };
+    if let Some(p) = path.filter(|p| !is_image(p)) {
+        return Err(Error::InvalidParameterName(format!("kein Bild (PNG, JPG, WebP): {p}")));
+    }
+    match conn.execute("UPDATE kit SET cover = ?1 WHERE id = ?2", params![path, kit])? {
+        0 => Err(Error::QueryReturnedNoRows),
+        _ => Ok(()),
+    }
+}
+
+pub fn cover(conn: &Connection, kit: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT cover FROM kit WHERE id = ?1", [kit], |r| r.get(0))
+}
+
 /// Standardliste zuerst, danach eigene in Anlegereihenfolge.
 pub fn categories(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     conn.prepare("SELECT name FROM category ORDER BY id")?.query_map([], |r| r.get(0))?.collect()

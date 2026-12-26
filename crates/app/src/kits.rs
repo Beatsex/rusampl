@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, MouseButton, Stateful};
+use gpui::{div, img, prelude::*, px, rgb, Context, Div, MouseButton, ObjectFit, Stateful};
 use rusampl_core::engine::Trim;
 use rusampl_core::export::{self, Format};
 use rusampl_core::kit::{self, KitEntry};
@@ -27,6 +27,8 @@ pub struct Kits {
     categories: Vec<String>,
     entries: Vec<KitEntry>,
     current: Option<i64>,
+    /// Bildpfad des gewählten Kits.
+    cover: Option<String>,
     /// Kategorie, in die „+ Sample" einfügt.
     category: usize,
     format: usize,
@@ -56,6 +58,7 @@ struct Loaded {
     categories: Vec<String>,
     entries: Vec<KitEntry>,
     current: Option<i64>,
+    cover: Option<String>,
     template: String,
     global: String,
 }
@@ -68,6 +71,10 @@ fn read(c: &Connection, wanted: Option<i64>) -> rusqlite::Result<Loaded> {
         entries: match current {
             Some(k) => kit::entries(c, k)?,
             None => Vec::new(),
+        },
+        cover: match current {
+            Some(k) => kit::cover(c, k)?,
+            None => None,
         },
         template: match current {
             Some(k) => export::template(c, Some(k))?.unwrap_or_default(),
@@ -104,7 +111,7 @@ impl Root {
             }
             let k = &mut this.kits;
             k.category = k.category.min(l.categories.len().saturating_sub(1));
-            (k.list, k.categories, k.entries, k.current) = (l.list, l.categories, l.entries, l.current);
+            (k.list, k.categories, k.entries, k.current, k.cover) = (l.list, l.categories, l.entries, l.current, l.cover);
         });
     }
 
@@ -167,6 +174,29 @@ impl Root {
             return;
         };
         self.kit_job(cx, move |c| kit::add_entry(c, k, &path, &cat).map(|_| ()));
+    }
+
+    fn pick_cover(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = self.kits.current else {
+            self.error = Some("Kit wählen".into());
+            return;
+        };
+        self.pick_path(true, cx, move |this, file, cx| {
+            let file = file.to_string_lossy().into_owned();
+            this.kit_job(cx, move |c| kit::set_cover(c, k, Some(&file)));
+        });
+    }
+
+    /// Vorschau des Covers mit Knopf zum Entfernen.
+    fn cover_view(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (k, path) = (self.kits.current?, self.kits.cover.clone()?);
+        let picture = img(PathBuf::from(&path))
+            .size(px(96.))
+            .rounded_md()
+            .object_fit(ObjectFit::Cover)
+            .with_fallback(|| div().text_color(rgb(BAD)).child("Bild fehlt").into_any_element());
+        let remove = button("nocover", "×", false, cx, move |this, _, cx| this.kit_job(cx, move |c| kit::set_cover(c, k, None)));
+        Some(div().flex_none().flex().items_start().gap_1().child(div().id("cover").size(px(96.)).child(picture).tooltip(tip(path))).child(remove))
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -334,6 +364,7 @@ impl Root {
         let category = self.kits.categories.get(self.kits.category).cloned().unwrap_or_default();
         let pads: Vec<_> = self.kits.entries.iter().enumerate().map(|(ix, e)| self.pad(ix, e, cx)).collect();
         let row = || div().flex().flex_wrap().items_center().gap_2();
+        let cover = self.cover_view(cx);
         div()
             .id("kitview")
             .min_h(px(60.))
@@ -353,13 +384,14 @@ impl Root {
                         this.kits.category = (this.kits.category + 1) % this.kits.categories.len().max(1);
                     }))
                     .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
-                    .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx)),
+                    .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx))
+                    .child(button("setcover", "Cover …", false, cx, |this, _, cx| this.pick_cover(cx))),
             )
             .child(
                 row()
                     .child(self.field(Field::Dest, "Zielordner", 190., cx))
                     .child(button("pick", "…", false, cx, |this, _, cx| {
-                        this.pick_folder(cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
+                        this.pick_path(false, cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
                     }))
                     .child(button("fmt", format!("{} ▸", FORMATS[self.kits.format].0), false, cx, |this, _, _| {
                         this.kits.format = (this.kits.format + 1) % FORMATS.len();
@@ -370,7 +402,7 @@ impl Root {
                     .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx))),
             )
             .child(div().text_color(rgb(DIM)).child(self.kits.result.clone()))
-            .child(row().items_start().children(pads))
+            .child(row().items_start().children(cover).children(pads))
     }
 }
 

@@ -63,6 +63,10 @@ ALTER TABLE kit_entry ADD COLUMN gain REAL NOT NULL DEFAULT 1;
 r#"
 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ALTER TABLE kit ADD COLUMN name_template TEXT;
+"#,
+// Cover-Bild pro Kit: nur der Pfad, das Original bleibt, wo es ist.
+r#"
+ALTER TABLE kit ADD COLUMN cover TEXT;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
