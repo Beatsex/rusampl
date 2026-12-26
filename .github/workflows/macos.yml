@@ -22,7 +22,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/samples/Drums"
           cp /System/Library/Sounds/*.aiff "$RUNNER_TEMP/samples/Drums/"
-          open -n macos/build/rusampl.app --args -addFolder "$RUNNER_TEMP/samples"
+          open -n macos/build/rusampl.app --args -addFolder "$RUNNER_TEMP/samples" -showDetail YES
           sleep 20
           screencapture -x screenshot.png
       - run: ditto -c -k --keepParent macos/build/rusampl.app rusampl-mac.zip

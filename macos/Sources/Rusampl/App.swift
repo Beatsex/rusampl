@@ -25,10 +25,17 @@ struct RusamplApp: App {
             if let model {
                 ContentView(model: model)
                     .frame(minWidth: 720, minHeight: 520)
+                    // Dunkel wie die Windows-App; die Wellenfarben sind dafür gewählt.
+                    .preferredColorScheme(.dark)
                     .task {
                         model.start()
-                        // `-addFolder <Pfad>` beim Start, für den Screenshot in der CI.
+                        // `-addFolder <Pfad>` und `-showDetail YES` beim Start, für den Screenshot in der CI.
                         if let folder = UserDefaults.standard.string(forKey: "addFolder") { model.addFolder(folder) }
+                        if UserDefaults.standard.bool(forKey: "showDetail") {
+                            try? await Task.sleep(for: .seconds(8))
+                            model.selection = model.samples.first?.path
+                            model.kitsOpen = true
+                        }
                     }
             } else {
                 Text(failure ?? "").padding()
