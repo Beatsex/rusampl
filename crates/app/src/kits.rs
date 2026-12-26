@@ -88,7 +88,7 @@ impl Root {
         }
     }
 
-    fn reload_kits(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_kits(&mut self, cx: &mut Context<Self>) {
         self.kits.generation += 1;
         let (generation, wanted) = (self.kits.generation, self.kits.current);
         self.db(cx, move |c| read(c, wanted).map_err(|e| e.to_string()), move |this, l, _| {

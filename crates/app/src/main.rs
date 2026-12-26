@@ -1,6 +1,7 @@
 // Native Oberfläche (ADR 0002): virtuelle Sample-Liste mit Filtern, Seitenleiste, Detail-Deck und Kits.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod detail;
+mod folders;
 mod kits;
 
 use std::borrow::Cow;
@@ -93,6 +94,7 @@ struct Filter {
     tag: String,
     bpm: Option<(f64, f64)>,
     key: String,
+    folder: String,
 }
 
 /// BPM-Bereich aus den beiden Feldern; eine leere Grenze ist offen.
@@ -167,6 +169,7 @@ pub struct Root {
     watch_task: Option<Task<()>>,
     pub detail: detail::Detail,
     pub kits: kits::Kits,
+    folders: folders::Folders,
 }
 
 /// Dieselbe Datei wie die Tauri-App (`app_data_dir` mit Kennung `app.rusampl`).
@@ -188,7 +191,7 @@ fn open_db() -> Result<Connection, String> {
 
 fn send_rows(f: &Filter, cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
     let conn = open_db()?;
-    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, BATCH, cancel, |batch| {
+    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, BATCH, cancel, |batch| {
         let _ = tx.unbounded_send(Ok(batch));
     })
     .map_err(|e| e.to_string())?;
@@ -264,12 +267,14 @@ impl Root {
             watch_task: None,
             detail: detail::Detail::default(),
             kits: kits::Kits::default(),
+            folders: folders::Folders::default(),
         };
         if let Some(path) = db_path() {
             // Läuft bis zum Prozessende; der Thread endet mit der App.
             analysis::spawn(path, Default::default());
         }
         root.load(Duration::ZERO, false, cx);
+        root.load_folders(cx);
         root.start_watching(cx);
         root
     }
@@ -357,7 +362,11 @@ impl Root {
                 return;
             }
             while rx.next().await.is_some() {
-                if this.update(cx, |this, cx| this.load(Duration::ZERO, true, cx)).is_err() {
+                let reload = this.update(cx, |this, cx| {
+                    this.load(Duration::ZERO, true, cx);
+                    this.load_folders(cx);
+                });
+                if reload.is_err() {
                     break;
                 }
             }
@@ -373,6 +382,7 @@ impl Root {
                 move |c| scan::scan_folder(c, &dir).map_err(|e| e.to_string()),
                 |this, _, cx| {
                     this.load(Duration::ZERO, true, cx);
+                    this.load_folders(cx);
                     this.start_watching(cx);
                 },
             );
@@ -391,6 +401,7 @@ impl Root {
             tag: self.text(Field::Tag).to_string(),
             bpm: bpm_range(self.text(Field::BpmMin), self.text(Field::BpmMax)),
             key: self.text(Field::Key).to_string(),
+            folder: self.folders.current.clone().unwrap_or_default(),
         };
         let (tx, mut rx) = mpsc::unbounded();
         // Ein ersetzter Task wird verworfen, die Abfrage startet dann gar nicht erst.
@@ -639,6 +650,15 @@ impl Root {
         }
     }
 
+    /// „Alle Samples": weder Ordner noch Favoriten.
+    fn show_all(&mut self, cx: &mut Context<Self>) {
+        if self.favorites || self.folders.current.is_some() {
+            self.favorites = false;
+            self.folders.current = None;
+            self.load(Duration::ZERO, false, cx);
+        }
+    }
+
     fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
         let auto = if self.auto { "Auto-Play: an" } else { "Auto-Play: aus" };
         div()
@@ -646,12 +666,13 @@ impl Root {
             .flex_none()
             .flex()
             .flex_col()
+            .min_h_0()
             .gap_1()
             .pr_2()
-            .child(nav("all", "wave", "Alle Samples", !self.favorites, cx, |this, cx| this.show_favorites(false, cx)))
+            .child(nav("all", "wave", "Alle Samples", !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
             .child(nav("kits", "grid", "Kits", self.kits.open, cx, |this, cx| this.toggle_kits(cx)))
-            .child(div().flex_1())
+            .child(self.folder_tree(cx))
             .child(nav("auto", "play", auto, false, cx, |this, _| this.auto = !this.auto))
             .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
     }
@@ -659,6 +680,7 @@ impl Root {
     /// Leere Liste: sagen, was als Nächstes zu tun ist.
     fn empty(&mut self, cx: &mut Context<Self>) -> Div {
         let filtered = self.favorites
+            || self.folders.current.is_some()
             || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
         let (title, hint) = if filtered {
             ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
