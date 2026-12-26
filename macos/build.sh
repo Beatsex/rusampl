@@ -13,6 +13,7 @@ echo "==> Rust-Kern"
 cargo build "${RUST[@]}"
 echo "==> Swift-Anbindung"
 cargo run -q "${RUST[@]}" --bin uniffi-bindgen -- generate --library "$LIB" --language swift --out-dir target/mac/uniffi
+mkdir -p macos/Sources/RusamplCore/Generated macos/Sources/rusampl_ffiFFI/include
 cp target/mac/uniffi/rusampl_ffi.swift macos/Sources/RusamplCore/Generated/
 cp target/mac/uniffi/rusampl_ffiFFI.h macos/Sources/rusampl_ffiFFI/include/
 cp target/mac/uniffi/rusampl_ffiFFI.modulemap macos/Sources/rusampl_ffiFFI/include/module.modulemap
