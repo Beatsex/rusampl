@@ -3,6 +3,7 @@
 mod detail;
 mod folders;
 mod kits;
+mod layout;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -20,6 +21,7 @@ use gpui::{
 use rusampl_core::engine::Player;
 use rusampl_core::rusqlite::Connection;
 use rusampl_core::{analysis, db, mark, scan, watch};
+use layout::Pane;
 use scan::Entry;
 
 const BATCH: usize = 500;
@@ -170,6 +172,7 @@ pub struct Root {
     pub detail: detail::Detail,
     pub kits: kits::Kits,
     folders: folders::Folders,
+    layout: layout::Layout,
 }
 
 /// Dieselbe Datei wie die Tauri-App (`app_data_dir` mit Kennung `app.rusampl`).
@@ -268,6 +271,7 @@ impl Root {
             detail: detail::Detail::default(),
             kits: kits::Kits::default(),
             folders: folders::Folders::default(),
+            layout: layout::Layout::default(),
         };
         if let Some(path) = db_path() {
             // Läuft bis zum Prozessende; der Thread endet mit der App.
@@ -659,16 +663,15 @@ impl Root {
         }
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let auto = if self.auto { "Auto-Play: an" } else { "Auto-Play: aus" };
         div()
-            .w(px(190.))
+            .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
             .min_h_0()
             .gap_1()
-            .pr_2()
             .child(nav("all", "wave", "Alle Samples", !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
             .child(nav("kits", "grid", "Kits", self.kits.open, cx, |this, cx| this.toggle_kits(cx)))
@@ -774,7 +777,9 @@ impl Render for Root {
             .flex_1()
             .min_h(px(96.))
             .px_1();
-        let kits = self.kits.open.then(|| self.kit_view(cx));
+        let kits_h = self.pane(Pane::Kits, window);
+        let kits = self.kits.open.then(|| (self.divider(Pane::Kits, cx), self.kit_view(cx).h(px(kits_h))));
+        let sidebar_w = self.pane(Pane::Sidebar, window);
         let detail = self.detail_view(window, cx);
         // Während des Ladens keine "leer"-Meldung, sonst blitzt sie beim Start auf.
         let empty = (count == 0 && !self.rows.stale).then(|| self.empty(cx));
@@ -802,10 +807,10 @@ impl Render for Root {
             .children(detail)
             .child(match empty {
                 Some(empty) => empty,
-                None => div().flex_1().min_h_0().flex().flex_col().child(cols).child(list),
+                None => div().flex_1().min_h(px(120.)).flex().flex_col().child(cols).child(list),
             })
-            .children(kits)
-            .child(div().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
+            .when_some(kits, |d, (handle, kits)| d.child(handle).child(kits))
+            .child(div().flex_none().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
         div()
             .track_focus(&self.focus)
             .key_context(keys)
@@ -819,6 +824,9 @@ impl Render for Root {
             // Klick daneben verlässt das Textfeld; Felder und Zeilen setzen danach ihr eigenes.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.set_active(None, cx)))
             .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_move(cx.listener(Self::resize_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_end))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::resize_end))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drag_end))
             .size_full()
@@ -831,7 +839,7 @@ impl Render for Root {
             .bg(rgb(BG))
             .text_color(rgb(INK))
             .child(header)
-            .child(div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(main))
+            .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main))
     }
 }
 

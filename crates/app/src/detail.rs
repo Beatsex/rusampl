@@ -13,6 +13,7 @@ use gpui::{
 use rusampl_core::engine::{self, Trim};
 use rusampl_core::{analysis, mark};
 
+use crate::layout::Pane;
 use crate::{bpm_text, button, file_name, Field, Root, ACC, CARD, DIM, INK, LINE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
@@ -273,7 +274,7 @@ impl Root {
         )
         .size_full();
 
-        let wave_area = div().h(px(112.)).p_2().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
+        let wave_area = div().h(px(self.pane(Pane::Wave, window))).flex_none().p_2().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 if this.selected.is_none() {
@@ -330,7 +331,8 @@ impl Root {
             .children(chips)
             .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
             .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
-        Some(div().flex_none().px_3().pb_2().gap_2().flex().flex_col().child(title).child(wave_area).child(marks))
+        let handle = self.divider(Pane::Wave, cx);
+        Some(div().flex_none().px_3().gap_2().flex().flex_col().child(title).child(wave_area).child(marks).child(handle))
     }
 }
 

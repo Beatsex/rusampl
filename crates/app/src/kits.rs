@@ -336,7 +336,7 @@ impl Root {
         let row = || div().flex().flex_wrap().items_center().gap_2();
         div()
             .id("kitview")
-            .max_h(px(300.))
+            .min_h(px(60.))
             .overflow_y_scroll()
             .p_2()
             .gap_2()
