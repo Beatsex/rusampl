@@ -97,8 +97,11 @@ pub fn watch(
             Err(e) => eprintln!("rusampl: Watcher-Fehler, Stapel verworfen: {e}"),
         }
     })?;
+    // Ein fehlender Ordner (z. B. abgezogenes Laufwerk) darf die übrigen nicht mitreißen.
     for r in roots {
-        debouncer.watcher().watch(r, RecursiveMode::Recursive)?;
+        if let Err(e) = debouncer.watcher().watch(r, RecursiveMode::Recursive) {
+            eprintln!("rusampl: {} wird nicht überwacht: {e}", r.display());
+        }
     }
     Ok(debouncer)
 }
@@ -264,6 +267,24 @@ mod tests {
         write_wav(&b, 22050, 2205);
         apply_changes(&mut conn, &[b]).unwrap();
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample"), 0);
+    }
+
+    #[test]
+    fn a_vanished_library_folder_does_not_stop_watching_the_others() {
+        let dir = temp_dir();
+        let db_dir = temp_dir();
+        let db_path = db_dir.path().join("lib.db");
+        let mut conn = db::open(&db_path).unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+
+        let _w = watch(&db_path, &[db_dir.path().join("weg"), dir.path().to_path_buf()], || {}).unwrap();
+        write_wav(&dir.path().join("live.wav"), 44100, 4410);
+
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end && count(&conn, "SELECT COUNT(*) FROM sample") == 0 {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(count(&conn, "SELECT COUNT(*) FROM sample"), 1);
     }
 
     #[test]
