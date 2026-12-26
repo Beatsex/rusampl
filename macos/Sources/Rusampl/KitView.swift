@@ -35,6 +35,7 @@ struct KitView: View {
                     }
                 }
                 exportRow
+                templateRow
                 if !model.exportResult.isEmpty { Text(model.exportResult).foregroundStyle(.secondary) }
                 HStack(alignment: .top) { cover }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .top)], alignment: .leading) {
@@ -47,6 +48,7 @@ struct KitView: View {
             }
             .textFieldStyle(.roundedBorder)
             .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onChange(of: model.categories, initial: true) {
             if !model.categories.contains(category) { category = model.categories.first ?? "" }
@@ -78,7 +80,7 @@ struct KitView: View {
 
     private var exportRow: some View {
         HStack {
-            TextField("Zielordner", text: $dest).frame(minWidth: 140)
+            TextField("Zielordner", text: $dest).frame(minWidth: 100)
             Button("…") { picking = .dest }.accessibilityLabel("Zielordner wählen")
             Picker("Format", selection: $format) {
                 ForEach(formats.indices, id: \.self) { Text(formats[$0].0).tag($0) }
@@ -87,8 +89,14 @@ struct KitView: View {
             Toggle("-1 dBFS", isOn: $normalize)
             Button("Exportieren") { model.export(to: dest, format: formats[format].1, normalize: normalize) }
                 .buttonStyle(.borderedProminent)
-            TextField("Vorlage Kit", text: $model.template).frame(width: 120).onSubmit { model.saveTemplates() }
-            TextField("Vorlage global: {name}", text: $model.globalTemplate).frame(width: 170).onSubmit { model.saveTemplates() }
+        }
+    }
+
+    /// Eigene Zeile, sonst wird das Fenster zu breit.
+    private var templateRow: some View {
+        HStack {
+            TextField("Vorlage Kit", text: $model.template).frame(width: 140).onSubmit { model.saveTemplates() }
+            TextField("Vorlage global: {name}", text: $model.globalTemplate).frame(width: 190).onSubmit { model.saveTemplates() }
         }
     }
 
