@@ -39,6 +39,21 @@ pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanR
     Ok(report)
 }
 
+/// Holt nach, was sich bei geschlossener App in den Library-Ordnern geändert hat.
+pub fn rescan(conn: &mut Connection) -> rusqlite::Result<()> {
+    let roots = conn
+        .prepare("SELECT path FROM library_folder")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for root in roots {
+        // Ein abgezogenes Laufwerk soll seine Samples nicht als fehlend markieren.
+        if Path::new(&root).is_dir() {
+            scan_folder(conn, Path::new(&root))?;
+        }
+    }
+    Ok(())
+}
+
 /// Indexiert alle Audiodateien unter `root` (ohne den Ordner zu registrieren).
 pub(crate) fn index_tree(conn: &mut Connection, root: &Path, report: &mut ScanReport) -> rusqlite::Result<()> {
     let mut stack = vec![root.to_path_buf()];
@@ -104,7 +119,7 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let path_s = path.to_string_lossy();
 
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // Wiedererkennung (ADR-0001): neuer Pfad + Hash eines fehlenden Samples -> dessen Zeile (und damit
     // Favoriten, Tags, Kit-Einträge) zieht auf den neuen Pfad um.
     // Bei mehreren Kandidaten (Duplikate) gewinnt der mit gleichem Dateinamen, sonst die kleinste id.
@@ -346,6 +361,24 @@ mod tests {
     use crate::{db, testutil::{temp_dir, write_wav}};
     use lofty::config::WriteOptions;
     use lofty::tag::{Tag, TagType};
+
+    #[test]
+    fn rescan_picks_up_changes_and_skips_absent_roots() {
+        let (dir, away) = (temp_dir(), temp_dir());
+        write_wav(&dir.path().join("a.wav"), 44100, 441);
+        write_wav(&away.path().join("x.wav"), 44100, 882);
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        scan_folder(&mut conn, away.path()).unwrap();
+        write_wav(&dir.path().join("b.wav"), 44100, 1323);
+        std::fs::remove_file(dir.path().join("a.wav")).unwrap();
+        drop(away);
+        rescan(&mut conn).unwrap();
+        let missing = |n: &str| -> bool {
+            conn.query_row(&format!("SELECT missing FROM sample WHERE path LIKE '%{n}.wav'"), [], |r| r.get(0)).unwrap()
+        };
+        assert!(missing("a") && !missing("b") && !missing("x"));
+    }
 
     #[test]
     fn list_batched_delivers_batches_and_stops_on_cancel() {

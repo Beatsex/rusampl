@@ -225,7 +225,7 @@ impl Root {
             |this, report, _| match report {
                 Ok(r) => {
                     let skipped: Vec<_> = r.skipped.iter().map(|(p, w)| format!("{}: {w}", file_name(p))).collect();
-                    this.kits.result = format!("{} Dateien nach {}", r.written.len(), r.folder.display());
+                    this.kits.result = format!("{} Datei{} nach {}", r.written.len(), if r.written.len() == 1 { "" } else { "en" }, r.folder.display());
                     if !skipped.is_empty() {
                         this.kits.result += &format!(" · übersprungen: {}", skipped.join("; "));
                     }

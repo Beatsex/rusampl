@@ -126,13 +126,14 @@ impl Root {
     }
 
     fn remove_folder(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let detail = "Die Dateien bleiben auf der Platte. Samples in Kits, Favoriten und Samples mit eigenen Tags bleiben als \
+                 „fehlend“ stehen. Alle anderen entfernt rusampl aus der Library, samt manuell gesetzter BPM und Tonart.";
+        // GPUIs Ersatzdialog unter Linux bricht den Erklärtext nicht um, sondern schneidet ihn ab.
+        let detail = if cfg!(target_os = "linux") { wrap(detail, 34) } else { detail.to_string() };
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Library-Ordner „{}“ entfernen?", label(&path)),
-            Some(
-                "Die Dateien bleiben auf der Platte. Samples in Kits, Favoriten und Samples mit eigenen Tags bleiben als \
-                 „fehlend“ stehen. Alle anderen entfernt rusampl aus der Library, samt manuell gesetzter BPM und Tonart.",
-            ),
+            Some(&detail),
             &["Entfernen", "Abbrechen"],
             cx,
         );
@@ -289,6 +290,22 @@ impl Root {
     }
 }
 
+/// Bricht an Leerzeichen um, sobald eine Zeile länger als `width` Zeichen würde.
+fn wrap(text: &str, width: usize) -> String {
+    let (mut out, mut len) = (String::new(), 0);
+    for word in text.split_whitespace() {
+        let n = word.chars().count();
+        if len > 0 {
+            let fits = len + 1 + n <= width;
+            out.push(if fits { ' ' } else { '\n' });
+            len = if fits { len + 1 } else { 0 };
+        }
+        out.push_str(word);
+        len += n;
+    }
+    out
+}
+
 /// Ordnername; ohne einen (Wurzelverzeichnis) der ganze Pfad.
 fn label(path: &str) -> String {
     let name = file_name(path.trim_end_matches(['/', '\\']));
@@ -302,6 +319,12 @@ fn label(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_breaks_at_spaces_and_counts_characters() {
+        assert_eq!(wrap("aa bb ccccccc d", 5), "aa bb\nccccccc\nd");
+        assert_eq!(wrap("„ää“ öö", 7), "„ää“ öö");
+    }
 
     #[test]
     fn arrow_keys_walk_open_close_and_delete_like_a_tree() {

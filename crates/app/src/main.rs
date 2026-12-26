@@ -302,6 +302,10 @@ impl Root {
         root.load(Duration::ZERO, false, cx);
         root.load_folders(cx);
         root.start_watching(cx);
+        root.db(cx, |c| scan::rescan(c).map_err(|e| e.to_string()), |this, _, cx| {
+            this.load(Duration::ZERO, true, cx);
+            this.load_folders(cx);
+        });
         root
     }
 
@@ -806,7 +810,7 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let glass = glass::running(window);
         let count = self.rows.entries.len();
-        let status = self.error.clone().unwrap_or_else(|| format!("{count} Samples"));
+        let status = self.error.clone().unwrap_or_else(|| format!("{count} Sample{}", if count == 1 { "" } else { "s" }));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
         let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_lg().flex().items_center();
         let header = div()
