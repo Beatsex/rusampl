@@ -130,9 +130,8 @@ impl Root {
             PromptLevel::Warning,
             &format!("Library-Ordner „{}“ entfernen?", label(&path)),
             Some(
-                "Die Dateien bleiben auf der Platte. Samples in Kits, Favoriten oder mit eigenen Tags bleiben als \
-                 „fehlend“. Alle anderen verschwinden aus der Library, auch eine manuell gesetzte BPM oder Tonart \
-                 geht dabei verloren.",
+                "Die Dateien bleiben auf der Platte. Samples in Kits, Favoriten und Samples mit eigenen Tags bleiben als \
+                 „fehlend“ stehen. Alle anderen entfernt rusampl aus der Library, samt manuell gesetzter BPM und Tonart.",
             ),
             &["Entfernen", "Abbrechen"],
             cx,
