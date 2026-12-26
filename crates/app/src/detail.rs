@@ -8,13 +8,13 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, Context, Div, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Task, Window,
+    KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, Task, Window,
 };
 use rusampl_core::engine::{self, Trim};
 use rusampl_core::{analysis, mark};
 
 use crate::layout::Pane;
-use crate::{bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
+use crate::{tabbable, bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
@@ -109,6 +109,26 @@ fn band_color(&[_, low, mid, high]: &[f32; 4]) -> u32 {
     // Sockel, damit reines Blau auf dem dunklen Grund noch lesbar ist.
     let channel = |v: f32| (64. + 191. * v / top) as u32;
     channel(low) << 16 | channel(mid) << 8 | channel(high)
+}
+
+/// Gain per Pfeiltaste in halben dB.
+fn nudge_gain(db: f32, key: &str) -> Option<f32> {
+    let step = match key {
+        "left" | "down" => -0.5,
+        "right" | "up" => 0.5,
+        _ => return None,
+    };
+    Some((db + step).clamp(GAIN_MIN, GAIN_MAX))
+}
+
+/// Trim per Pfeiltaste in 1-%-Schritten: ohne Umschalt der Anfang, mit Umschalt das Ende.
+fn nudge_trim((start, end): (f32, f32), key: &str, shift: bool) -> Option<(f32, f32)> {
+    let step = match key {
+        "left" => -0.01,
+        "right" => 0.01,
+        _ => return None,
+    };
+    Some(if shift { (start, (end + step).clamp(start, 1.0)) } else { ((start + step).clamp(0.0, end), end) })
 }
 
 fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
@@ -208,6 +228,28 @@ impl Root {
         }
     }
 
+    fn gain_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(db) = nudge_gain(self.detail.gain_db, &e.keystroke.key) else { return };
+        self.detail.gain_db = db;
+        self.replay(cx);
+    }
+
+    fn trim_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let trim = (self.detail.start, self.detail.end);
+        let Some(trim) = nudge_trim(trim, &e.keystroke.key, e.keystroke.modifiers.shift) else { return };
+        (self.detail.start, self.detail.end) = trim;
+        self.replay(cx);
+    }
+
+    /// Wie beim Loslassen der Maus: der neue Ausschnitt klingt.
+    fn replay(&mut self, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.auto {
+            self.play_selected();
+        }
+        cx.notify();
+    }
+
     /// Hängt am ganzen Fenster, damit das Ziehen auch außerhalb der Spalte weiterläuft.
     pub fn drag_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.detail.drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
@@ -296,7 +338,15 @@ impl Root {
                 cx.notify();
             }),
         );
-        let gain_track = div().w_full().h(px(16.)).cursor_pointer().child(slider).on_mouse_down(
+        let trim_label = format!("Trim: Anfang {:.0} %, Ende {:.0} % (Pfeile, mit Umschalt das Ende)", start * 100., end * 100.);
+        let wave_area = tabbable(wave_area.id("wave"), Role::Slider, trim_label).on_key_down(cx.listener(Self::trim_key));
+        let gain_track = div().id("gain").w_full().h(px(18.)).border_1().border_color(rgba(0)).rounded_md().cursor_pointer().child(slider);
+        let gain_track = tabbable(gain_track, Role::Slider, "Gain in dB")
+            .aria_numeric_value(gain as f64)
+            .aria_min_numeric_value(GAIN_MIN as f64)
+            .aria_max_numeric_value(GAIN_MAX as f64)
+            .on_key_down(cx.listener(Self::gain_key))
+            .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 this.detail.drag = Some(Drag::Gain);
@@ -311,6 +361,7 @@ impl Root {
             .into_iter()
             .map(|tag| {
                 let path = path.clone();
+                let tag_name = tag.clone();
                 button(format!("tag-{tag}"), tag.clone(), false, cx, move |this, _, cx| {
                     let (path, tag) = (path.clone(), tag.clone());
                     this.db(
@@ -320,6 +371,7 @@ impl Root {
                     );
                 })
                 .child(icon("close", DIM))
+                .aria_label(format!("Tag {tag_name} entfernen"))
             })
             .collect();
         let title = div()
@@ -361,6 +413,17 @@ mod tests {
         }
         assert_eq!(c.0.len(), CACHE_LEN);
         assert!(c.get("a", t).is_none());
+    }
+
+    #[test]
+    fn arrow_keys_move_gain_and_trim_within_bounds() {
+        assert_eq!(nudge_gain(0.0, "right"), Some(0.5));
+        assert_eq!(nudge_gain(GAIN_MIN, "left"), Some(GAIN_MIN));
+        assert_eq!(nudge_gain(0.0, "a"), None);
+        assert_eq!(nudge_trim((0.0, 1.0), "left", false), Some((0.0, 1.0)));
+        assert_eq!(nudge_trim((0.5, 0.5), "right", false), Some((0.5, 0.5)));
+        assert_eq!(nudge_trim((0.0, 0.5), "right", true), Some((0.0, 0.51)));
+        assert_eq!(nudge_trim((0.0, 1.0), "enter", false), None);
     }
 
     #[test]

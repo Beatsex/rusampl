@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use futures::{channel::mpsc, StreamExt};
 use gpui::{
+    Role, Toggled,
     actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
     SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
@@ -67,7 +68,7 @@ impl AssetSource for Assets {
     }
 }
 
-actions!(rusampl, [Next, Prev, Play, Escape, FocusSearch, Submit]);
+actions!(rusampl, [Next, Prev, Play, Escape, FocusSearch, Submit, TabNext, TabPrev, Favorite]);
 
 /// Alle Textfelder; der Wert steht in `Root::texts`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -231,6 +232,12 @@ pub fn icon(name: &'static str, color: u32) -> Svg {
     svg().path(name).size(px(12.)).flex_none().text_color(rgb(color))
 }
 
+/// Per Tab erreichbar (Enter und Leertaste lösen den Klick aus), für Screenreader benannt.
+/// Den sichtbaren Fokus zeigt der Rand, den das Element deshalb haben muss.
+pub fn tabbable(d: Stateful<Div>, role: Role, label: impl Into<SharedString>) -> Stateful<Div> {
+    d.tab_index(0).focus_visible(|s| s.border_color(rgb(INK))).role(role).aria_label(label)
+}
+
 /// Knopf oder Chip; `on` hebt den gewählten Zustand hervor.
 pub fn button(
     id: impl Into<SharedString>,
@@ -239,8 +246,8 @@ pub fn button(
     cx: &mut Context<Root>,
     action: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> Stateful<Div> {
-    let id: SharedString = id.into();
-    div()
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
+    let chip = div()
         .id(id)
         .flex_none()
         .flex()
@@ -256,12 +263,13 @@ pub fn button(
         .text_color(if on { rgb(ACC_TEXT) } else { rgb(INK) })
         .hover(move |s| s.border_color(rgb(if on { INK } else { ACC })))
         .active(|s| s.opacity(0.7))
-        .child(label.into())
+        .child(label.clone())
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             action(this, window, cx);
             cx.notify();
-        }))
+        }));
+    tabbable(chip, Role::Button, label)
 }
 
 impl Root {
@@ -283,7 +291,7 @@ impl Root {
             watch_task: None,
             detail: detail::Detail::default(),
             kits: kits::Kits::default(),
-            folders: folders::Folders::default(),
+            folders: folders::Folders::new(cx.focus_handle()),
             layout: layout::Layout::default(),
         };
         if let Some(path) = db_path() {
@@ -523,7 +531,7 @@ impl Root {
         self.select(self.selected.unwrap_or(0), true, cx);
     }
 
-    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         self.player.stop();
         match self.active {
             Some(Field::Query) if !self.text(Field::Query).is_empty() => {
@@ -531,7 +539,8 @@ impl Root {
                 self.changed(Field::Query, cx);
             }
             Some(_) => self.set_active(None, cx),
-            None => {}
+            // Vom Bedienelement zurück zu Liste und Pads.
+            None => window.focus(&self.focus, cx),
         }
         cx.notify();
     }
@@ -539,6 +548,24 @@ impl Root {
     fn focus_search(&mut self, _: &FocusSearch, _: &mut Window, cx: &mut Context<Self>) {
         self.set_active(Some(Field::Query), cx);
         cx.notify();
+    }
+
+    fn tab_next(&mut self, _: &TabNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active(None, cx);
+        window.focus_next(cx);
+        cx.notify();
+    }
+
+    fn tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active(None, cx);
+        window.focus_prev(cx);
+        cx.notify();
+    }
+
+    fn favorite(&mut self, _: &Favorite, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected {
+            self.toggle_favorite(ix, cx);
+        }
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -584,7 +611,9 @@ impl Root {
             (false, true) => (format!("{value}▏"), INK),
             (false, false) => (value.to_string(), INK),
         };
-        div()
+        let name = hint.trim_end_matches([' ', '⏎']);
+        let value = value.to_string();
+        let field = div()
             .id(("field", f as usize))
             .w(px(width))
             .flex_none()
@@ -603,7 +632,8 @@ impl Root {
                 cx.stop_propagation();
                 this.set_active(Some(f), cx);
                 cx.notify();
-            }))
+            }));
+        tabbable(field, Role::TextInput, name).aria_value(value)
     }
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -627,6 +657,15 @@ impl Root {
                 let secs = e.duration_ms.map(|ms| format!("{:.1} s", ms as f64 / 1000.)).unwrap_or_default();
                 div()
                     .id(ix)
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!(
+                        "{}{}{}",
+                        file_name(&e.path),
+                        if e.favorite { ", Favorit" } else { "" },
+                        if e.missing { ", fehlt" } else { "" }
+                    ))
+                    .aria_selected(selected)
+                    .when(selected, |d| d.aria_active_descendant())
                     .h(ROW_H)
                     .w_full()
                     .px_3()
@@ -645,6 +684,9 @@ impl Root {
                     .child(
                         div()
                             .id(("fav", ix))
+                            .role(Role::Button)
+                            .aria_label("Favorit")
+                            .aria_toggled(if e.favorite { Toggled::True } else { Toggled::False })
                             .flex_none()
                             .w(px(20.))
                             .child(if e.favorite { icon("star_filled", ACC) } else { icon("star", DIM) })
@@ -724,7 +766,7 @@ fn nav(
     cx: &mut Context<Root>,
     action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let item = div()
         .id(id)
         .flex()
         .items_center()
@@ -744,7 +786,8 @@ fn nav(
             cx.stop_propagation();
             action(this, cx);
             cx.notify();
-        }))
+        }));
+    tabbable(item, Role::Button, label).aria_toggled(if on { Toggled::True } else { Toggled::False })
 }
 
 /// Name, Tags, BPM/Tonart und Dauer; Kopfzeile und Zeilen teilen die Breiten.
@@ -797,7 +840,10 @@ impl Render for Root {
         let empty = (count == 0 && !self.rows.stale).then(|| self.empty(cx));
         let mut keys = KeyContext::default();
         keys.add("Root");
+        // Liegt der Fokus auf einem Bedienelement, gehören Enter, Leertaste und Pfeile ihm.
+        let on_control = window.focused(cx).is_some_and(|h| h != self.focus && self.focus.contains(&h, window));
         match self.active {
+            None if on_control => {}
             None => {
                 keys.add("list");
                 keys.add("idle");
@@ -820,7 +866,7 @@ impl Render for Root {
             .child(match empty {
                 Some(empty) => empty,
                 None => div().flex_1().min_h(px(120.)).flex().flex_col().child(cols).child(list),
-            })
+            }.id("list").role(Role::ListBox).aria_label("Samples"))
             .when_some(kits, |d, (handle, kits)| d.child(handle).child(kits))
             .child(div().flex_none().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
         div()
@@ -832,9 +878,16 @@ impl Render for Root {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::tab_next))
+            .on_action(cx.listener(Self::tab_prev))
+            .on_action(cx.listener(Self::favorite))
             .on_key_down(cx.listener(Self::key_down))
             // Klick daneben verlässt das Textfeld; Felder und Zeilen setzen danach ihr eigenes.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.set_active(None, cx)))
+            // Mit der Maus bleibt der Fokus bei Liste und Pads, sonst nähme ein Klick ihnen die Tasten.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.set_active(None, cx)
+            }))
             .on_mouse_move(cx.listener(Self::drag_move))
             .on_mouse_move(cx.listener(Self::resize_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_end))
@@ -864,6 +917,10 @@ fn main() {
             KeyBinding::new("enter", Submit, Some("edit")),
             KeyBinding::new("escape", Escape, Some("Root")),
             KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+            KeyBinding::new("tab", TabNext, Some("Root")),
+            KeyBinding::new("shift-tab", TabPrev, Some("Root")),
+            KeyBinding::new("ctrl-d", Favorite, Some("Root")),
+            KeyBinding::new("cmd-d", Favorite, Some("Root")),
         ]);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.open_window(
