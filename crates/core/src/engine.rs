@@ -114,7 +114,9 @@ pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
 
 /// Wie `load`; liefert `None`, sobald `stop` (je Paket gefragt) wahr wird.
 fn load_until(path: &Path, rate: u32, stop: &mut dyn FnMut() -> bool) -> Result<Option<Vec<f32>>, String> {
-    Ok(decode_until(path, stop)?.map(|(stereo, src_rate)| resample(&stereo, src_rate, rate)))
+    let data = decode_until(path, stop)?.map(|(stereo, src_rate)| resample(&stereo, src_rate, rate));
+    // Noch einmal fragen: eine Auswahl während des letzten Pakets oder des Resamplens gilt auch.
+    Ok(data.filter(|_| !stop()))
 }
 
 /// Dekodiert `path` zu interleaved Stereo in der Samplerate der Datei (für den Export).
@@ -423,6 +425,26 @@ mod tests {
         write_wav(&p, 44100, 441);
         assert!(load_until(&p, 44100, &mut || true).unwrap().is_none());
         assert!(load_until(&p, 44100, &mut || false).unwrap().is_some());
+    }
+
+    #[test]
+    fn result_superseded_after_the_last_packet_is_discarded() {
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 441);
+        let mut calls = 0;
+        load_until(&p, 44100, &mut || {
+            calls += 1;
+            false
+        })
+        .unwrap();
+        // Erst die letzte Frage, nach dem Dekodieren, meldet die neue Auswahl.
+        let mut n = 0;
+        let got = load_until(&p, 44100, &mut || {
+            n += 1;
+            n == calls
+        });
+        assert!(got.unwrap().is_none());
     }
     use crate::testutil::{temp_dir, write_wav};
     use std::alloc::{GlobalAlloc, Layout, System};

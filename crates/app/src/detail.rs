@@ -19,8 +19,8 @@ use crate::{tabbable, bpm_text, button, file_name, icon, Field, Root, ACC, DIM, 
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
-/// Jeder Eintrag ist rund 16 KB groß: höchstens etwa 8 MB.
-const CACHE_LEN: usize = 500;
+/// Obergrenze für die Peaks im Cache (ein Eintrag ist rund 16 KB groß).
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
 pub const GAIN_MIN: f32 = -24.0;
 pub const GAIN_MAX: f32 = 12.0;
 /// So lange wartet der Playhead auf den Start eines gerade dekodierten Samples.
@@ -51,7 +51,13 @@ impl Cache {
     fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<[f32; 4]>>) {
         self.0.retain(|(p, _, _)| *p != path);
         self.0.push_front((path, mtime, peaks));
-        self.0.truncate(CACHE_LEN);
+        let mut bytes = 0;
+        let keep = self.0.iter().take_while(|(_, _, p)| {
+            bytes += std::mem::size_of_val(p.as_slice());
+            bytes <= CACHE_BYTES
+        });
+        let len = keep.count();
+        self.0.truncate(len);
     }
 }
 
@@ -174,6 +180,11 @@ impl Root {
     pub fn show_detail(&mut self, cx: &mut Context<Self>) {
         self.clear_detail();
         self.fill_fields();
+        self.load_wave(cx);
+    }
+
+    /// Holt die Wellenform der Auswahl; Trim und Gain bleiben, eine geänderte Datei ersetzt das alte Bild.
+    pub fn load_wave(&mut self, cx: &mut Context<Self>) {
         let Some(e) = self.entry().filter(|e| !e.missing) else { return };
         let (path, cache) = (e.path.clone(), self.detail.cache.clone());
         // Der ersetzte Task wird verworfen: beim Durchlaufen wird nur das letzte Sample berechnet.
@@ -295,6 +306,10 @@ impl Root {
                 glass::lens(window, Some(b.dilate(px(8.))));
                 let (w, h) = (b.size.width, b.size.height);
                 let bar = |x: Pixels, y: Pixels, bw: Pixels, bh: Pixels| Bounds::new(point(b.origin.x + x, b.origin.y + y), size(bw, bh));
+                // Platzhalter, bis die Wellenform berechnet ist.
+                if peaks.is_empty() {
+                    window.paint_quad(fill(bar(px(0.), h / 2., w, px(1.)), rgb(LINE)));
+                }
                 let step = w / peaks.len().max(1) as f32;
                 for (i, p) in peaks.iter().enumerate() {
                     let ph = (h * p[0]).max(px(1.));
@@ -412,10 +427,12 @@ mod tests {
         c.put("a".into(), t, Arc::default());
         assert!(c.get("a", t).is_some());
         assert!(c.get("a", t + Duration::from_secs(1)).is_none());
-        for i in 0..CACHE_LEN + 5 {
-            c.put(i.to_string(), t, Arc::default());
+        let entry = Arc::new(vec![[0.0f32; 4]; BUCKETS]);
+        let fits = CACHE_BYTES / std::mem::size_of_val(entry.as_slice());
+        for i in 0..fits + 5 {
+            c.put(i.to_string(), t, entry.clone());
         }
-        assert_eq!(c.0.len(), CACHE_LEN);
+        assert_eq!(c.0.len(), fits);
         assert!(c.get("a", t).is_none());
     }
 

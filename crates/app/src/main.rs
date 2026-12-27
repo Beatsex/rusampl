@@ -537,6 +537,9 @@ impl Root {
         // Auswahl weggefiltert: Wellenform, Trim und Felder des alten Samples verschwinden.
         if done && self.selected.is_none() {
             self.clear_detail();
+        } else if done && keep {
+            // Die Überwachung hat neu geladen: die Datei der Auswahl kann sich geändert haben.
+            self.load_wave(cx);
         }
         cx.notify();
     }
@@ -602,7 +605,9 @@ impl Root {
         cx.notify();
     }
 
-    fn focus_search(&mut self, _: &FocusSearch, _: &mut Window, cx: &mut Context<Self>) {
+    fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        // Sonst bliebe der Fokus auf einem Bedienelement, und Enter würde es auslösen.
+        window.focus(&self.focus, cx);
         self.set_active(Some(Field::Query), cx);
         cx.notify();
     }
@@ -997,6 +1002,7 @@ fn main() {
             KeyBinding::new("enter", Submit, Some("edit")),
             KeyBinding::new("escape", Escape, Some("Root")),
             KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+            KeyBinding::new("cmd-f", FocusSearch, Some("Root")),
             KeyBinding::new("tab", TabNext, Some("Root")),
             KeyBinding::new("shift-tab", TabPrev, Some("Root")),
             KeyBinding::new("ctrl-d", Favorite, Some("Root")),

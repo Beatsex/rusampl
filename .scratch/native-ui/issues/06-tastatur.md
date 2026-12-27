@@ -4,7 +4,11 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] Alle Tasten wirken ohne Maus
 - [ ] Fokus springt korrekt zwischen Suche und Liste
+
+## Comments
+
+2026-12-27: Tasten im Code vorhanden. Ergänzt: Cmd+F; Strg+F holt den Fokus vom Bedienelement zurück. Offen: am Gerät ohne Maus durchspielen.

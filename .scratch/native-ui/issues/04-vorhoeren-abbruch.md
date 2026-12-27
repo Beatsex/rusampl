@@ -4,8 +4,12 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Dekodieren im Hintergrund, nie auf dem UI-Thread
-- [ ] Schneller Auswahlwechsel spielt nur das zuletzt gewählte Sample
-- [ ] Test: Ergebnis einer alten Epoche wird verworfen
+- [x] Dekodieren im Hintergrund, nie auf dem UI-Thread
+- [x] Schneller Auswahlwechsel spielt nur das zuletzt gewählte Sample
+- [x] Test: Ergebnis einer alten Epoche wird verworfen
+
+## Comments
+
+2026-12-27: Liegt in `engine.rs`. Ergänzt: auch eine Auswahl während des letzten Pakets oder Resamplens verwirft das alte Ergebnis. Nicht am Gerät angehört.
