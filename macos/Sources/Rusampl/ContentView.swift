@@ -18,11 +18,11 @@ struct ContentView: View {
                     DetailView(model: model, sample: sample).id(sample.path)
                 }
                 VSplitView {
-                    list.frame(minHeight: 120)
+                    list.frame(minHeight: 120).background(Theme.contentWash)
                     if model.kitsOpen { KitView(model: model).frame(minHeight: 160, idealHeight: 260) }
                 }
                 HStack {
-                    Text(model.error ?? model.busy ?? "\(model.samples.count) Samples")
+                    Text(model.error ?? model.busy ?? "\(model.samples.count) Sample\(model.samples.count == 1 ? "" : "s")")
                         .foregroundStyle(model.error == nil ? Color.secondary : Color.red)
                     Spacer()
                 }
@@ -63,7 +63,7 @@ struct ContentView: View {
             }
             Section("Ordner") {
                 OutlineGroup(model.folders, children: \.children) { node in
-                    navRow(fileName(node.id), "folder", on: model.folder == node.id) {
+                    navRow(fileName(node.id), "folder.fill", color: Theme.folder, on: model.folder == node.id) {
                         model.show(folder: model.folder == node.id ? nil : node.id, favorites: model.favoritesOnly)
                     }
                     .help(node.id)
@@ -84,34 +84,47 @@ struct ContentView: View {
         }
     }
 
-    private func navRow(_ title: String, _ icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+    /// Gewählt: ruhige Pille mit kurzem Akzentbalken, wie in rustyfiles.
+    private func navRow(_ title: String, _ icon: String, color: Color = Theme.accent, on: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .fontWeight(on ? .semibold : .regular)
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(color)
+            }
                 .lineLimit(1)
+                .padding(.vertical, 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(on ? Color.accentColor.opacity(0.2) : nil)
+        .listRowBackground(
+            Capsule().fill(on ? Theme.selection : .clear)
+                .overlay(alignment: .leading) {
+                    if on { Capsule().fill(Theme.accent).frame(width: 3).padding(.vertical, 7) }
+                }
+                .padding(.horizontal, 6))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var filterBar: some View {
         HStack {
-            TextField("Suchen (Name, Pfad, Tags)", text: $model.query)
-                .focused($searchFocused)
-                .onKeyPress(.escape) {
-                    model.stop()
-                    model.query = ""
-                    return .handled
-                }
-            TextField("Tag", text: $model.tag).frame(width: 90)
-            TextField("BPM von", text: $model.bpmMin).frame(width: 80)
-            TextField("bis", text: $model.bpmMax).frame(width: 60)
-            TextField("Tonart", text: $model.key).frame(width: 70)
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                TextField("Suchen (Name, Pfad, Tags)", text: $model.query)
+                    .focused($searchFocused)
+                    .onKeyPress(.escape) {
+                        model.stop()
+                        model.query = ""
+                        return .handled
+                    }
+            }
+            .pill()
+            TextField("Tag", text: $model.tag).pill().frame(width: 90)
+            TextField("BPM von", text: $model.bpmMin).pill().frame(width: 90)
+            TextField("bis", text: $model.bpmMax).pill().frame(width: 70)
+            TextField("Tonart", text: $model.key).pill().frame(width: 80)
         }
-        .textFieldStyle(.roundedBorder)
         .padding(8)
     }
 
@@ -134,10 +147,15 @@ struct ContentView: View {
                 }
                 .width(24)
                 TableColumn("Name") { s in
-                    Text(fileName(s.path) + (s.missing ? " (fehlt)" : ""))
-                        .strikethrough(s.missing)
-                        .foregroundStyle(s.missing ? .secondary : .primary)
-                        .help(s.path)
+                    HStack {
+                        Image(systemName: "music.note").foregroundStyle(Theme.audio).accessibilityHidden(true)
+                        Text(fileName(s.path) + (s.missing ? " (fehlt)" : ""))
+                            .strikethrough(s.missing)
+                            .foregroundStyle(s.missing ? .secondary : .primary)
+                    }
+                    // Zeilenhöhe wie in rustyfiles.
+                    .frame(height: 22)
+                    .help(s.path)
                 }
                 TableColumn("Tags") { s in Text(s.tags.joined(separator: ", ")).foregroundStyle(.secondary) }
                     .width(ideal: 120)
@@ -148,6 +166,8 @@ struct ContentView: View {
                 }
                 .width(60)
             }
+            .alternatingRowBackgrounds(.disabled)
+            .scrollContentBackground(.hidden)
             .onKeyPress(keys: [.space, .return]) { _ in
                 model.play()
                 return .handled

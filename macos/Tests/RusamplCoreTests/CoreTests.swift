@@ -53,6 +53,10 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(report.written, 1)
         XCTAssertTrue(report.skipped.isEmpty)
 
+        try writeWav(dir.appendingPathComponent("lib/drums/snare.wav"))
+        try lib.rescan()
+        XCTAssertEqual(try lib.samples(f: Filter(query: "snare", favorites: false, tag: "", bpmMin: nil, bpmMax: nil, key: "", folder: "")).count, 1)
+
         XCTAssertThrowsError(try lib.createKit(name: "  "))
         try lib.removeFolder(path: root)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path))

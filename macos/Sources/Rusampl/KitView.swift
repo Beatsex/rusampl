@@ -24,10 +24,10 @@ struct KitView: View {
             VStack(alignment: .leading, spacing: 8) {
                 kitRow
                 HStack {
-                    Picker("Kategorie", selection: $category) {
+                    Picker("Neue Pads in", selection: $category) {
                         ForEach(model.categories, id: \.self) { Text($0).tag($0) }
                     }
-                    .frame(width: 200)
+                    .fixedSize()
                     Button("+ Sample") { model.addPad(category: category) }
                     TextField("Neue Kategorie ⏎", text: $newCategory).frame(width: 140).onSubmit {
                         model.addCategory(newCategory)
@@ -68,7 +68,7 @@ struct KitView: View {
             Picker("Kit", selection: Binding(get: { model.kit }, set: { if let id = $0 { model.selectKit(id) } })) {
                 ForEach(model.kits) { Text($0.name).tag(Int64?.some($0.id)) }
             }
-            .frame(width: 220)
+            .fixedSize()
             TextField("Kit umbenennen ⏎", text: $model.kitName).frame(width: 150).onSubmit { model.renameKit() }
             TextField("Neues Kit ⏎", text: $newKit).frame(width: 130).onSubmit {
                 model.createKit(newKit)
@@ -143,7 +143,8 @@ struct KitView: View {
             }
         }
         .padding(8)
-        .background(.quaternary, in: .rect(cornerRadius: 10))
+        .background(Theme.tile, in: .rect(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border))
         .overlay { if pad.missing { RoundedRectangle(cornerRadius: 10).stroke(.red) } }
     }
 }

@@ -27,6 +27,12 @@ struct RusamplApp: App {
                     .frame(minWidth: 720, minHeight: 520)
                     // Dunkel wie die Windows-App; die Wellenfarben sind dafür gewählt.
                     .preferredColorScheme(.dark)
+                    .tint(Theme.accent)
+                    // Eine durchscheinende Fläche fürs ganze Fenster, darüber der Farbschleier von rustyfiles.
+                    .containerBackground(for: .window) {
+                        Rectangle().fill(.ultraThinMaterial).overlay(Theme.windowWash)
+                    }
+                    .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
                     .task {
                         model.start()
                         // `-addFolder <Pfad>` und `-showDetail YES` beim Start, für den Screenshot in der CI.

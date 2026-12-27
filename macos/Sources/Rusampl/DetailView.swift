@@ -26,6 +26,7 @@ struct DetailView: View {
                 .frame(height: 96)
                 .padding(8)
                 .glassEffect(in: .rect(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
             HStack {
                 TextField("BPM ⏎", text: $bpm).frame(width: 80).onSubmit { model.setBpm(bpm) }
                 TextField("Tonart ⏎", text: $key).frame(width: 80).onSubmit { model.setKey(key) }

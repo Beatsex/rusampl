@@ -154,6 +154,11 @@ impl Library {
         Ok(())
     }
 
+    /// Holt nach, was sich bei geschlossener App geändert hat.
+    pub fn rescan(&self) -> Result<()> {
+        Ok(scan::rescan(&mut self.open()?)?)
+    }
+
     pub fn remove_folder(&self, path: String) -> Result<()> {
         Ok(watch::remove_folder(&mut self.open()?, Path::new(&path))?)
     }

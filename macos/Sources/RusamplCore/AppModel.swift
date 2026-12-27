@@ -64,6 +64,7 @@ public final class AppModel {
         reload()
         loadFolders()
         startWatching()
+        run({ try $0.rescan() }) { model, _ in model.changed() }
     }
 
     private func run<T: Sendable>(
