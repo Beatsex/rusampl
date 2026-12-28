@@ -1,36 +1,40 @@
 # rusampl
 
-Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Kit weiterzugeben. Die Audiodateien bleiben, wo sie sind, und werden nie verändert.
+English · [Deutsch](README.de.md)
 
-## Funktionen
+Desktop app for Windows and macOS to find and preview samples and share them as kits. Your audio files stay where they are and are never modified.
+
+The app's interface is currently German.
+
+## Features
 
 **Library**
-- Ordner hinzufügen; alle Unterordner werden eingelesen (WAV, AIFF, FLAC, MP3, OGG) und live überwacht
-- Ordnerbaum, virtuelle Liste und Suche über Name, Pfad und Tags
-- Filter nach Favoriten, Tag, BPM-Bereich und Tonart
-- Eigene Tags; BPM und Tonart werden erkannt und lassen sich von Hand überschreiben
-- Umbenannte oder verschobene Dateien werden am Inhalt wiedererkannt und behalten Favoriten, Tags und Kit-Einträge
-- Samples direkt aus der Liste in die DAW ziehen, ebenso nach dem Export den Kit-Ordner (am Gerät noch nicht ausprobiert)
+- Add folders; all subfolders are scanned (WAV, AIFF, FLAC, MP3, OGG) and watched live
+- Folder tree, virtual list, and search by name, path and tags
+- Filter by favorites, tag, BPM range and key
+- Your own tags; BPM and key are detected and can be overridden by hand
+- Renamed or moved files are recognized by their content and keep favorites, tags and kit entries
+- Drag samples from the list into your DAW, or the kit folder after an export (not yet tried on real hardware)
 
-**Vorhören**
-- Farbige Wellenform (Bässe rot, Mitten grün, Höhen blau)
-- Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
-- Start, Ende und Gain einstellen
+**Preview**
+- Colored waveform (lows red, mids green, highs blue)
+- Auto-play while stepping through with the arrow keys, can be turned off
+- Set start, end and gain
 
-**Einstellungen**
-- Auto-Play, Export-Zielordner, Format, Normalisieren und die globale Namensvorlage bleiben nach dem Neustart erhalten (Windows: „Einstellungen" in der Seitenleiste, Mac: `Cmd` + `,`)
-- Unter Windows merkt sich die App auch die gezogenen Bereichsgrößen
+**Settings**
+- Auto-play, export folder, format, normalizing and the global naming template survive a restart (Windows: "Einstellungen" in the sidebar, Mac: `Cmd` + `,`)
+- On Windows the app also remembers the pane sizes you dragged
 
 **Kits**
-- Samples nach Kategorien sammeln, dasselbe Sample mit eigenem Trim und Gain je Kit
-- Als Pads mit der Tastatur spielen
-- Cover-Bild
-- Export als Ordner je Kategorie: WAV 16/24/32f, FLAC oder Original, optional auf -1 dBFS normalisiert
-- Dateinamen per Vorlage mit `{name}`, `{kategorie}`, `{nummer}`, `{bpm}`, `{tonart}`
+- Collect samples by category; the same sample can have its own trim and gain in each kit
+- Play them as pads on the keyboard
+- Cover image
+- Export as one folder per category: WAV 16/24/32f, FLAC or original, optionally normalized to -1 dBFS
+- File names from a template with `{name}`, `{kategorie}` (category), `{nummer}` (number), `{bpm}`, `{tonart}` (key)
 
-## Bauen
+## Building
 
-Gebraucht wird ein aktuelles [Rust](https://rustup.rs).
+You need a recent [Rust](https://rustup.rs).
 
 ### Windows
 
@@ -38,44 +42,44 @@ Gebraucht wird ein aktuelles [Rust](https://rustup.rs).
 cargo run --release -p rusampl-app
 ```
 
-Das Glas hinter dem Fenster gibt es nur unter Windows. Vor Windows 11 24H2 kann es das Fenster aus Screenshots und Bildschirmfreigaben ausblenden.
+The glass effect behind the window is Windows only. Before Windows 11 24H2 it can hide the window from screenshots and screen sharing.
 
 ### macOS
 
-Braucht macOS 26 und das passende Xcode.
+Requires macOS 26 and the matching Xcode.
 
 ```sh
 macos/build.sh
 open macos/build/rusampl.app
 ```
 
-Die App ist nur ad-hoc signiert.
+The app is only ad-hoc signed.
 
-## Tastatur
+## Keyboard
 
-Unter macOS `Cmd`, unter Windows `Strg`.
+`Cmd` on macOS, `Ctrl` on Windows.
 
-| Taste | Aktion |
+| Key | Action |
 | --- | --- |
-| `↑` `↓` | Sample wählen |
-| `Enter`, `Leertaste` | Abspielen |
-| `Esc` | Stoppen |
-| `Strg/Cmd` + `F` | Suchen |
-| `Strg/Cmd` + `D` | Favorit |
-| `←` `→` auf der Wellenform | Start verschieben, mit `Umschalt` das Ende |
-| `1`–`0`, `Q`–`P` | Pads bei offener Kit-Ansicht |
+| `↑` `↓` | Select sample |
+| `Enter`, `Space` | Play |
+| `Esc` | Stop |
+| `Ctrl/Cmd` + `F` | Search |
+| `Ctrl/Cmd` + `D` | Favorite |
+| `←` `→` on the waveform | Move the start, with `Shift` the end |
+| `1`–`0`, `Q`–`P` | Pads while the kit view is open |
 
-## Aufbau
+## Layout
 
-| Pfad | Inhalt |
+| Path | Contents |
 | --- | --- |
-| `crates/core` | Rust-Kern: Scan, SQLite-Index, Wiedergabe, Analyse, Export |
-| `crates/app` | Oberfläche für Windows (GPUI) |
-| `macos/`, `crates/ffi` | Oberfläche für den Mac (SwiftUI) und die Brücke zum Kern (UniFFI) |
-| `src-tauri/`, `ui/` | Alte Tauri-Oberfläche, wird noch abgelöst |
+| `crates/core` | Rust core: scanning, SQLite index, playback, analysis, export |
+| `crates/app` | Windows interface (GPUI) |
+| `macos/`, `crates/ffi` | Mac interface (SwiftUI) and the bridge to the core (UniFFI) |
+| `src-tauri/`, `ui/` | Old Tauri interface, being replaced |
 
 Tests: `cargo test -p rusampl-core -p rusampl-app`
 
-Begriffe stehen in [CONTEXT.md](CONTEXT.md), Entscheidungen in [docs/adr](docs/adr).
+Terms are defined in [CONTEXT.md](CONTEXT.md), decisions in [docs/adr](docs/adr) (both in German).
 
-Die Library-Datenbank liegt unter `%APPDATA%\app.rusampl\library.db` (Windows) bzw. `~/Library/Application Support/app.rusampl/library.db` (macOS).
+The library database is at `%APPDATA%\app.rusampl\library.db` (Windows) or `~/Library/Application Support/app.rusampl/library.db` (macOS).
