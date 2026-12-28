@@ -1,12 +1,14 @@
 // Kit-Ansicht: Kits, Kategorien, Pads und Export.
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{div, img, prelude::*, px, rgb, ClickEvent, Context, Div, MouseButton, ObjectFit, Role, Stateful, Toggled};
 use rusampl_core::engine::Trim;
 use rusampl_core::export::{self, Format};
 use rusampl_core::kit::{self, KitEntry};
 use rusampl_core::rusqlite::{self, Connection};
+use rusampl_core::sort;
 
 use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
 use crate::{drag_out, tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
@@ -27,6 +29,10 @@ pub struct Kits {
     categories: Vec<String>,
     entries: Vec<KitEntry>,
     current: Option<i64>,
+    /// Kit-Dateien (MIDI, Presets, Templates) als (id, Pfad, Kategorie).
+    files: Vec<(i64, PathBuf, String)>,
+    /// Eigene README-/Lizenzdatei für alle Exporte.
+    readme: Option<String>,
     /// Bildpfad des gewählten Kits.
     cover: Option<String>,
     /// Kategorie, in die „+ Sample" einfügt.
@@ -63,6 +69,8 @@ struct Loaded {
     cover: Option<String>,
     template: String,
     global: String,
+    files: Vec<(i64, PathBuf, String)>,
+    readme: Option<String>,
 }
 
 fn read(c: &Connection, wanted: Option<i64>) -> rusqlite::Result<Loaded> {
@@ -83,6 +91,11 @@ fn read(c: &Connection, wanted: Option<i64>) -> rusqlite::Result<Loaded> {
             None => String::new(),
         },
         global: export::template(c, None)?.unwrap_or_default(),
+        files: match current {
+            Some(k) => sort::files(c, k)?,
+            None => Vec::new(),
+        },
+        readme: export::readme(c)?,
         list,
         current,
     })
@@ -115,6 +128,7 @@ impl Root {
             let k = &mut this.kits;
             k.category = k.category.min(l.categories.len().saturating_sub(1));
             (k.list, k.categories, k.entries, k.current, k.cover) = (l.list, l.categories, l.entries, l.current, l.cover);
+            (k.files, k.readme) = (l.files, l.readme);
         });
     }
 
@@ -177,6 +191,47 @@ impl Root {
             return;
         };
         self.kit_job(cx, move |c| kit::add_entry(c, k, &path, &cat).map(|_| ()));
+    }
+
+    /// Ordner wählen, indexieren und als neues, einsortiertes Kit anlegen.
+    fn kit_from_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_path(false, cx, |this, dir, cx| {
+            this.kits.result = format!("Sortiere {} …", dir.display());
+            this.db(
+                cx,
+                move |c| Ok(sort::add_folder(c, &dir).map_err(|e| e.to_string())),
+                |this, sorted, cx| {
+                    let s = match sorted {
+                        Ok(s) => s,
+                        Err(e) => {
+                            this.kits.result.clear();
+                            this.error = Some(e);
+                            return;
+                        }
+                    };
+                    this.kits.current = Some(s.kit);
+                    this.kits.result = format!(
+                        "{} Samples einsortiert ({} davon in {}), {} weitere Dateien",
+                        s.samples, s.unknown, sort::OTHER, s.files
+                    );
+                    this.reload_kits(cx);
+                    this.load(Duration::ZERO, true, cx);
+                    this.load_folders(cx);
+                    this.start_watching(cx);
+                },
+            );
+        });
+    }
+
+    fn pick_readme(&mut self, cx: &mut Context<Self>) {
+        if self.kits.readme.is_some() {
+            self.kit_job(cx, |c| export::set_readme(c, None));
+            return;
+        }
+        self.pick_path(true, cx, |this, file, cx| {
+            let file = file.to_string_lossy().into_owned();
+            this.kit_job(cx, move |c| export::set_readme(c, Some(&file)));
+        });
     }
 
     fn pick_cover(&mut self, cx: &mut Context<Self>) {
@@ -413,6 +468,23 @@ impl Root {
         let pads: Vec<_> = self.kits.entries.iter().enumerate().map(|(ix, e)| self.pad(ix, e, cx)).collect();
         let row = || div().flex().flex_wrap().items_center().gap_2();
         let cover = self.cover_view(cx);
+        let readme = match &self.kits.readme {
+            Some(p) => format!("README: {} ×", file_name(p)),
+            None => "README: Standard …".to_string(),
+        };
+        let files: Vec<_> = self
+            .kits
+            .files
+            .clone()
+            .into_iter()
+            .map(|(id, path, category)| {
+                let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                button(format!("file-{id}"), format!("{category}: {name} ×"), false, cx, move |this, _, cx| {
+                    this.kit_job(cx, move |c| sort::remove_file(c, id))
+                })
+                .aria_label(format!("{name} aus dem Kit entfernen"))
+            })
+            .collect();
         div()
             .id("kitview")
             .min_h(px(60.))
@@ -429,6 +501,7 @@ impl Root {
                     .children(chips)
                     .child(self.field(Field::KitName, "Kit umbenennen ⏎", 140., cx))
                     .child(self.field(Field::NewKit, "Neues Kit ⏎", 110., cx))
+                    .child(button("fromfolder", "Aus Ordner …", false, cx, |this, _, cx| this.kit_from_folder(cx)))
                     .child(button("setcover", "Cover …", false, cx, |this, _, cx| this.pick_cover(cx))),
             ))
             .child(group(
@@ -454,6 +527,7 @@ impl Root {
                     .child(self.format_button(cx))
                     .child(self.normalize_button(cx))
                     .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
+                    .child(button("readme", readme, false, cx, |this, _, cx| this.pick_readme(cx)))
                     .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
                     .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx)),
             ))
@@ -465,6 +539,7 @@ impl Root {
                 }
             })
             .child(row().items_start().children(cover).children(pads))
+            .child(row().children(files))
     }
 }
 

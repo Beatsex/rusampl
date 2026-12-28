@@ -1,5 +1,5 @@
 //! Kit-Export: ein Ordner pro Kit, darin ein Unterordner je Kategorie. Originale werden nur gelesen.
-use crate::{engine, kit};
+use crate::{engine, kit, sort};
 use rusqlite::{params, Connection, Error};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,25 @@ pub fn template(conn: &Connection, kit: Option<i64>) -> rusqlite::Result<Option<
     }
 }
 
+/// Eigene README- oder Lizenzdatei, die jedem Export beiliegt; `None` = Standardtext.
+pub fn set_readme(conn: &Connection, path: Option<&str>) -> rusqlite::Result<()> {
+    match path {
+        Some(p) => conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES ('readme_file', ?1)", [p]).map(drop),
+        None => conn.execute("DELETE FROM setting WHERE key = 'readme_file'", []).map(drop),
+    }
+}
+
+pub fn readme(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    match conn.query_row("SELECT value FROM setting WHERE key = 'readme_file'", [], |r| r.get(0)) {
+        Err(Error::QueryReturnedNoRows) => Ok(None),
+        r => r.map(Some),
+    }
+}
+
+const TERMS: &str = "Nutzungsbedingungen\n\
+- Die Sounds dürfen in eigenen Musikproduktionen genutzt werden, auch kommerziell und ohne Abgaben.\n\
+- Die Dateien dürfen nicht einzeln oder als Sample-Pack weitergegeben oder verkauft werden.\n";
+
 /// Dateisystem-sicherer Name für Windows und macOS (gilt für beide, unabhängig vom aktuellen System).
 pub fn sanitize(s: &str) -> String {
     let edge = |c: char| c == '.' || c.is_whitespace();
@@ -105,6 +124,15 @@ fn unique(dir: &Path, stem: &str, ext: &str, used: &mut HashSet<String>) -> Path
         .map(|n| dir.join(if n == 1 { format!("{stem}{dot}{ext}") } else { format!("{stem}_{n}{dot}{ext}") }))
         .find(|p| used.insert(p.to_string_lossy().to_lowercase()) && !p.exists())
         .unwrap()
+}
+
+/// Kopiert `src` unter seinem Namen nach `dir`, ohne etwas zu überschreiben.
+fn copy_as(src: &Path, dir: &Path, used: &mut HashSet<String>) -> Result<PathBuf, String> {
+    let stem = src.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let ext = src.extension().map_or_else(String::new, |x| x.to_string_lossy().into_owned());
+    let out = unique(dir, &sanitize(&stem), &ext, used);
+    std::fs::copy(src, &out).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 /// Trim, Gain und optional Normalisierung auf interleaved Stereo; `None` bei leerem Ausschnitt.
@@ -225,6 +253,28 @@ pub fn export_kit(conn: &Connection, kit_id: i64, dest: &Path, opts: &Options) -
         match done {
             Ok(()) => report.written.push(out),
             Err(why) => skip(&mut report, why),
+        }
+    }
+
+    // Kit-Dateien werden unverändert kopiert, unter ihrem Namen.
+    for (_, src, category) in sort::files(conn, kit_id).map_err(db)? {
+        let dir = folder.join(sanitize(&category));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        match copy_as(&src, &dir, &mut used) {
+            Ok(out) => report.written.push(out),
+            Err(e) => report.skipped.push((src.to_string_lossy().into_owned(), e)),
+        }
+    }
+
+    match readme(conn).map_err(db)? {
+        Some(file) => {
+            if let Err(e) = copy_as(Path::new(&file), &folder, &mut used) {
+                report.skipped.push((file, e));
+            }
+        }
+        None => {
+            let out = unique(&folder, "README", "txt", &mut used);
+            std::fs::write(&out, format!("{kit_name}\n\n{TERMS}")).map_err(|e| format!("{}: {e}", out.display()))?;
         }
     }
     Ok(report)

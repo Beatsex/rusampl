@@ -342,7 +342,7 @@ impl Root {
         )
         .size_full();
 
-        let glass = glass::running(window);
+        let glass = glass::running(window, self.settings.glass.on);
         let wave_area = div().h(px(self.pane(Pane::Wave, window))).flex_none().p_2().rounded_lg().bg(glass::surface(FIELD, glass, 0)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {

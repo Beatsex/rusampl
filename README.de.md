@@ -24,6 +24,7 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Unter Windows merkt sich die App auch die gezogenen Bereichsgrößen
 
 **Kits**
+- Windows: „Aus Ordner …“ sortiert einen ungeordneten Ordner nach Datei- und Ordnernamen in ein neues Kit; MIDI, Presets und Templates kommen mit, der Export legt eine README mit Nutzungsbedingungen oder eine eigene Datei bei
 - Samples nach Kategorien sammeln, dasselbe Sample mit eigenem Trim und Gain je Kit
 - Als Pads mit der Tastatur spielen
 - Cover-Bild

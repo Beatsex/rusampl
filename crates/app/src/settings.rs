@@ -1,15 +1,17 @@
 // Einstellungen: die Ansicht und was davon den Neustart überlebt (Tabelle `setting`, gilt auch für die Mac-App).
 use std::sync::{Arc, Mutex};
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight, Toggled};
+use gpui::{div, prelude::*, px, rgb, Context, Div, FontWeight, Stateful, Toggled};
 use rusampl_core::{db, export, rusqlite};
 
 use crate::kits::{group, FORMATS};
+use crate::glass::{self, Look};
 use crate::{button, Field, Root, DIM};
 
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
+    pub glass: Look,
     /// Nummer des zuletzt geschriebenen Stands: ein älterer, später laufender Job schreibt nicht mehr.
     written: Arc<Mutex<u64>>,
     edits: u64,
@@ -25,7 +27,7 @@ fn parse_sizes(text: &str) -> Option<[f32; 3]> {
     v.try_into().ok()
 }
 
-const KEYS: [&str; 5] = ["auto_play", "export_format", "export_normalize", "export_dest", "pane_sizes"];
+const KEYS: [&str; 6] = ["auto_play", "export_format", "export_normalize", "export_dest", "pane_sizes", "glass"];
 
 impl Root {
     pub fn load_settings(&mut self, cx: &mut Context<Self>) {
@@ -42,7 +44,7 @@ impl Root {
                 read().map_err(|e| e.to_string())
             },
             |this, (values, template), _| {
-                let [auto, format, normalize, dest, sizes] = &values[..] else { return };
+                let [auto, format, normalize, dest, sizes, look] = &values[..] else { return };
                 this.auto = auto.as_deref() != Some("0");
                 this.kits.format = FORMATS.iter().position(|f| Some(f.0) == format.as_deref()).unwrap_or(0);
                 this.kits.normalize = normalize.as_deref() == Some("1");
@@ -51,6 +53,8 @@ impl Root {
                 if let Some(s) = sizes.as_deref().and_then(parse_sizes) {
                     this.layout.sizes = s;
                 }
+                this.settings.glass = look.as_deref().and_then(Look::parse).unwrap_or_default();
+                glass::apply(this.settings.glass);
             },
         );
     }
@@ -63,6 +67,7 @@ impl Root {
             flag(self.kits.normalize),
             self.text(Field::Dest).to_string(),
             sizes_text(self.layout.sizes),
+            self.settings.glass.text(),
         ];
         self.settings.edits += 1;
         let (edit, written) = (self.settings.edits, self.settings.written.clone());
@@ -85,17 +90,66 @@ impl Root {
         self.save_settings(cx);
     }
 
+    fn set_glass(&mut self, look: Look, cx: &mut Context<Self>) {
+        self.settings.glass = look;
+        glass::apply(look);
+        self.save_settings(cx);
+    }
+
+    fn glass_view(&mut self, cx: &mut Context<Self>) -> Div {
+        const NAMES: [(&str, &str, &str); 5] = [
+            ("Unschärfe", "frost-less", "frost-more"),
+            ("Ton", "tint-less", "tint-more"),
+            ("Randbrechung", "bend-less", "bend-more"),
+            ("Farbsättigung", "sat-less", "sat-more"),
+            ("Oberflächenschleier", "veil-less", "veil-more"),
+        ];
+        let row = || div().flex().items_center().gap_2();
+        let look = self.settings.glass;
+        let switch = |id: &'static str, name: &'static str, on: bool, flip: fn(&mut Look), cx: &mut Context<Self>| {
+            let label = if on { "an" } else { "aus" };
+            let b = button(id, label, on, cx, move |this, _, cx| {
+                let mut look = this.settings.glass;
+                flip(&mut look);
+                this.set_glass(look, cx);
+            });
+            div().flex().items_center().gap_2().child(div().w(px(180.)).child(name)).child(b.aria_label(name).aria_toggled(if on { Toggled::True } else { Toggled::False }))
+        };
+        let mut view = div().flex().flex_col().gap_1().child(switch("glass-on", "Glas", look.on, |l| l.on = !l.on, cx));
+        for (i, (name, less, more)) in NAMES.into_iter().enumerate() {
+            let step = |id: &'static str, label: &'static str, by: i8, cx: &mut Context<Self>| {
+                button(id, label, false, cx, move |this, _, cx| {
+                    let mut look = this.settings.glass;
+                    look.values[i] = look.values[i].saturating_add_signed(by).min(100);
+                    this.set_glass(look, cx);
+                })
+            };
+            view = view.child(
+                row()
+                    .child(div().w(px(180.)).child(name))
+                    .child(step(less, "−", -5, cx).aria_label(format!("{name} weniger")))
+                    .child(div().w(px(32.)).flex().justify_center().child(look.values[i].to_string()))
+                    .child(step(more, "+", 5, cx).aria_label(format!("{name} mehr"))),
+            );
+        }
+        view.child(switch("glass-flat", "Maximiert ohne Brechung", look.flat_maximized, |l| l.flat_maximized = !l.flat_maximized, cx))
+            .child(switch("glass-freeze", "Im Hintergrund einfrieren", look.freeze_behind, |l| l.freeze_behind = !l.freeze_behind, cx))
+            .child(row().child(button("glass-reset", "Zurücksetzen", false, cx, |this, _, cx| this.set_glass(Look::default(), cx))))
+    }
+
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.open = !self.settings.open;
         self.set_active(None, cx);
     }
 
-    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> Div {
+    pub fn settings_view(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let row = || div().flex().flex_wrap().items_center().gap_2();
         let auto = button("set-auto", if self.auto { "an" } else { "aus" }, self.auto, cx, |this, _, cx| this.toggle_auto(cx))
             .aria_label("Auto-Play")
             .aria_toggled(if self.auto { Toggled::True } else { Toggled::False });
         div()
+            .id("settings")
+            .overflow_y_scroll()
             .flex_1()
             .min_h_0()
             .px_3()
@@ -114,6 +168,8 @@ impl Root {
             ))
             .child(group("Namen", row().child(self.field(Field::TplGlobal, "Vorlage global: {name}", 260., cx))))
             .child(div().text_color(rgb(DIM)).child("Platzhalter: {name}, {kategorie}, {nummer}, {bpm}, {tonart}"))
+            // Glas gibt es nur unter Windows (ADR 0003).
+            .when(cfg!(windows), |d| d.child(group("Glas", self.glass_view(cx))))
     }
 }
 

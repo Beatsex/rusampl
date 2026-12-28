@@ -26,6 +26,7 @@ The app's interface is currently German.
 - On Windows the app also remembers the pane sizes you dragged
 
 **Kits**
+- Windows: "Aus Ordner …" sorts an unsorted folder into a new kit by file and folder names; MIDI, presets and templates come along, and the export adds a README with usage terms or your own file
 - Collect samples by category; the same sample can have its own trim and gain in each kit
 - Play them as pads on the keyboard
 - Cover image
