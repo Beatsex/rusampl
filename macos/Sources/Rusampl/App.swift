@@ -48,5 +48,9 @@ struct RusamplApp: App {
             }
         }
         .defaultSize(width: 1180, height: 760)
+        // Menüpunkt und Cmd+, bringt macOS mit.
+        Settings {
+            if let model { SettingsView(model: model).preferredColorScheme(.dark).tint(Theme.accent) }
+        }
     }
 }

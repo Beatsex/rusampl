@@ -2,19 +2,12 @@ import RusamplCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-private let formats: [(String, ExportFormat)] = [
-    ("WAV 24", .wav24), ("WAV 16", .wav16), ("WAV 32f", .wav32f), ("FLAC", .flac), ("Original", .original),
-]
-
 /// Kits, Kategorien, Pads und Export.
 struct KitView: View {
     @Bindable var model: AppModel
     @State private var newKit = ""
     @State private var newCategory = ""
     @State private var category = ""
-    @State private var dest = ""
-    @State private var format = 0
-    @State private var normalize = false
     @State private var picking: Picking?
 
     private enum Picking { case cover, dest }
@@ -36,7 +29,13 @@ struct KitView: View {
                 }
                 exportRow
                 templateRow
-                if !model.exportResult.isEmpty { Text(model.exportResult).foregroundStyle(.secondary) }
+                if let folder = model.exportFolder {
+                    Text(model.exportResult).foregroundStyle(.secondary)
+                        .onDrag { NSItemProvider(object: URL(fileURLWithPath: folder, isDirectory: true) as NSURL) }
+                        .help("Ordner in die DAW ziehen")
+                } else if !model.exportResult.isEmpty {
+                    Text(model.exportResult).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .top) { cover }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .top)], alignment: .leading) {
                     ForEach(Array(model.pads.enumerated()), id: \.element.id) { i, pad in padView(i, pad) }
@@ -59,7 +58,7 @@ struct KitView: View {
         ) { result in
             // `picking` ist hier schon zurückgesetzt; die Art steht im Ergebnis.
             guard case .success(let url) = result else { return }
-            if url.hasDirectoryPath { dest = url.path } else { model.setCover(url.path) }
+            if url.hasDirectoryPath { model.exportDest = url.path } else { model.setCover(url.path) }
         }
     }
 
@@ -80,14 +79,14 @@ struct KitView: View {
 
     private var exportRow: some View {
         HStack {
-            TextField("Zielordner", text: $dest).frame(minWidth: 100)
+            TextField("Zielordner", text: $model.exportDest).frame(minWidth: 100)
             Button("…") { picking = .dest }.accessibilityLabel("Zielordner wählen")
-            Picker("Format", selection: $format) {
-                ForEach(formats.indices, id: \.self) { Text(formats[$0].0).tag($0) }
+            Picker("Format", selection: $model.exportFormat) {
+                ForEach(exportFormats, id: \.0) { Text($0.0).tag($0.0) }
             }
             .frame(width: 150)
-            Toggle("-1 dBFS", isOn: $normalize)
-            Button("Exportieren") { model.export(to: dest, format: formats[format].1, normalize: normalize) }
+            Toggle("-1 dBFS", isOn: $model.normalize)
+            Button("Exportieren") { model.export() }
                 .buttonStyle(.borderedProminent)
         }
     }
