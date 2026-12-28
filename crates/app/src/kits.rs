@@ -9,10 +9,10 @@ use rusampl_core::kit::{self, KitEntry};
 use rusampl_core::rusqlite::{self, Connection};
 
 use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
-use crate::{tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
+use crate::{drag_out, tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
 
 const PAD_KEYS: &str = "1234567890qwertyuiop";
-const FORMATS: [(&str, Format); 5] = [
+pub const FORMATS: [(&str, Format); 5] = [
     ("WAV 24", Format::Wav24),
     ("WAV 16", Format::Wav16),
     ("WAV 32f", Format::Wav32f),
@@ -31,9 +31,11 @@ pub struct Kits {
     cover: Option<String>,
     /// Kategorie, in die „+ Sample" einfügt.
     category: usize,
-    format: usize,
-    normalize: bool,
+    pub format: usize,
+    pub normalize: bool,
     result: String,
+    /// Ordner des letzten Exports; die Ergebniszeile lässt sich von dort in eine DAW ziehen.
+    folder: Option<PathBuf>,
     /// Zählt die Ladevorgänge; nur der neueste wird angezeigt.
     generation: u64,
     /// Laufende Schreibvorgänge; solange einer läuft, zeigt ein Neuladen alte Werte und wird verworfen.
@@ -88,7 +90,8 @@ fn read(c: &Connection, wanted: Option<i64>) -> rusqlite::Result<Loaded> {
 
 impl Root {
     pub fn toggle_kits(&mut self, cx: &mut Context<Self>) {
-        self.kits.open = !self.kits.open;
+        // Aus den Einstellungen heraus zeigt „Kits" die Kits, statt sie zuzuklappen.
+        self.kits.open = std::mem::take(&mut self.settings.open) || !self.kits.open;
         self.set_active(if self.kits.open { None } else { Some(Field::Query) }, cx);
         if self.kits.open {
             self.reload_kits(cx);
@@ -214,6 +217,7 @@ impl Root {
         let (tpl, global) = (self.text(Field::TplKit).to_string(), self.text(Field::TplGlobal).to_string());
         let opts = export::Options { format: FORMATS[self.kits.format].1, normalize: self.kits.normalize };
         self.kits.result = "Exportiere …".into();
+        self.kits.folder = None;
         self.db(
             cx,
             // Die Vorlagen im selben Job: getippt und gleich exportiert gilt die neue Vorlage.
@@ -226,6 +230,8 @@ impl Root {
                 Ok(r) => {
                     let skipped: Vec<_> = r.skipped.iter().map(|(p, w)| format!("{}: {w}", file_name(p))).collect();
                     this.kits.result = format!("{} Datei{} nach {}", r.written.len(), if r.written.len() == 1 { "" } else { "en" }, r.folder.display());
+                    this.kits.result += " · Zeile zieht den Ordner";
+                    this.kits.folder = Some(r.folder);
                     if !skipped.is_empty() {
                         this.kits.result += &format!(" · übersprungen: {}", skipped.join("; "));
                     }
@@ -361,6 +367,31 @@ impl Root {
             .child(gain_row)
     }
 
+    pub fn pick_dest(&mut self, cx: &mut Context<Self>) {
+        self.pick_path(false, cx, |this, dir, cx| {
+            this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned();
+            this.save_settings(cx);
+        });
+    }
+
+    pub fn format_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let name = FORMATS[self.kits.format].0;
+        button("fmt", name, false, cx, |this, _, cx| {
+            this.kits.format = (this.kits.format + 1) % FORMATS.len();
+            this.save_settings(cx);
+        })
+        .child(icon("chevron_right", DIM))
+        .aria_label(format!("Format {name}, wechseln"))
+    }
+
+    pub fn normalize_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        button("norm", "-1 dBFS", self.kits.normalize, cx, |this, _, cx| {
+            this.kits.normalize = !this.kits.normalize;
+            this.save_settings(cx);
+        })
+        .aria_toggled(if self.kits.normalize { Toggled::True } else { Toggled::False })
+    }
+
     pub fn kit_view(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let chips: Vec<_> = self
             .kits
@@ -371,6 +402,7 @@ impl Root {
                 button(format!("kit-{id}"), name, self.kits.current == Some(id), cx, move |this, _, cx| {
                     this.kits.current = Some(id);
                     this.kits.result.clear();
+                    this.kits.folder = None;
                     this.reload_kits(cx);
                 })
                 .aria_toggled(if self.kits.current == Some(id) { Toggled::True } else { Toggled::False })
@@ -416,26 +448,28 @@ impl Root {
                 row()
                     .child(self.field(Field::Dest, "Zielordner", 190., cx))
                     .child(button("pick", "…", false, cx, |this, _, cx| {
-                        this.pick_path(false, cx, |this, dir, _| this.texts[Field::Dest as usize] = dir.to_string_lossy().into_owned())
+                        this.pick_dest(cx)
                     })
                     .aria_label("Zielordner wählen"))
-                    .child(button("fmt", FORMATS[self.kits.format].0, false, cx, |this, _, _| {
-                        this.kits.format = (this.kits.format + 1) % FORMATS.len();
-                    })
-                    .child(icon("chevron_right", DIM))
-                    .aria_label(format!("Format {}, wechseln", FORMATS[self.kits.format].0)))
-                    .child(button("norm", "-1 dBFS", self.kits.normalize, cx, |this, _, _| this.kits.normalize = !this.kits.normalize))
+                    .child(self.format_button(cx))
+                    .child(self.normalize_button(cx))
                     .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
                     .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
                     .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx)),
             ))
-            .child(div().text_color(rgb(DIM)).child(self.kits.result.clone()))
+            .child({
+                let line = div().id("result").text_color(rgb(DIM)).child(self.kits.result.clone());
+                match &self.kits.folder {
+                    Some(dir) => drag_out(line.cursor_grab(), dir.clone(), true),
+                    None => line,
+                }
+            })
             .child(row().items_start().children(cover).children(pads))
     }
 }
 
 /// Beschriftete Zeile der Kit-Ansicht.
-fn group(label: &'static str, controls: Div) -> Div {
+pub fn group(label: &'static str, controls: Div) -> Div {
     div()
         .flex()
         .gap_2()

@@ -10,11 +10,16 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Filter nach Favoriten, Tag, BPM-Bereich und Tonart
 - Eigene Tags; BPM und Tonart werden erkannt und lassen sich von Hand überschreiben
 - Umbenannte oder verschobene Dateien werden am Inhalt wiedererkannt und behalten Favoriten, Tags und Kit-Einträge
+- Samples direkt aus der Liste in die DAW ziehen, ebenso nach dem Export den Kit-Ordner (am Gerät noch nicht ausprobiert)
 
 **Vorhören**
 - Farbige Wellenform (Bässe rot, Mitten grün, Höhen blau)
 - Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
 - Start, Ende und Gain einstellen
+
+**Einstellungen**
+- Auto-Play, Export-Zielordner, Format, Normalisieren und die globale Namensvorlage bleiben nach dem Neustart erhalten (Windows: „Einstellungen" in der Seitenleiste, Mac: `Cmd` + `,`)
+- Unter Windows merkt sich die App auch die gezogenen Bereichsgrößen
 
 **Kits**
 - Samples nach Kategorien sammeln, dasselbe Sample mit eigenem Trim und Gain je Kit
@@ -22,8 +27,6 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Cover-Bild
 - Export als Ordner je Kategorie: WAV 16/24/32f, FLAC oder Original, optional auf -1 dBFS normalisiert
 - Dateinamen per Vorlage mit `{name}`, `{kategorie}`, `{nummer}`, `{bpm}`, `{tonart}`
-
-Noch nicht da: Drag & Drop von Samples in die DAW.
 
 ## Bauen
 
