@@ -20,6 +20,10 @@ _Avoid_: Soundkit, Drum-Kit, Pack
 Die Zuordnung eines Samples zu einem Kit, mit Kategorie, Trim und Gain. Dasselbe Sample kann in mehreren Kits stehen, jeweils mit eigenen Werten.
 _Avoid_: Pad, Slot
 
+**Kit-Datei**:
+Eine Datei im Kit, die kein Sample ist (MIDI, Preset, Template). Wird beim Export unverändert kopiert.
+_Avoid_: Anhang, Extra
+
 **Fehlend**:
 Zustand eines Samples, dessen Pfad nicht mehr existiert. Seine Favoriten, Tags und Kit-Einträge bleiben erhalten, bis es wiedererkannt oder entfernt wird.
 _Avoid_: Gelöscht, verwaist

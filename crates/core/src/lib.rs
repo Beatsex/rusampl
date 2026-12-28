@@ -5,6 +5,7 @@ pub mod export;
 pub mod kit;
 pub mod mark;
 pub mod scan;
+pub mod sort;
 pub mod watch;
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;

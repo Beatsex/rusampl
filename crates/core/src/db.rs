@@ -67,6 +67,11 @@ ALTER TABLE kit ADD COLUMN name_template TEXT;
 // Cover-Bild pro Kit: nur der Pfad, das Original bleibt, wo es ist.
 r#"
 ALTER TABLE kit ADD COLUMN cover TEXT;
+"#,
+// Kit-Dateien: MIDI, Presets, Templates; keine Samples, nur der Pfad.
+r#"
+CREATE TABLE kit_file (id INTEGER PRIMARY KEY, kit_id INTEGER NOT NULL REFERENCES kit(id) ON DELETE CASCADE,
+    path TEXT NOT NULL, category TEXT NOT NULL);
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
