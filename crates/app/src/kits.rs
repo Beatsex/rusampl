@@ -9,7 +9,7 @@ use rusampl_core::kit::{self, KitEntry};
 use rusampl_core::rusqlite::{self, Connection};
 
 use crate::detail::{db_to_gain, gain_to_db, GAIN_MAX, GAIN_MIN};
-use crate::{tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
+use crate::{drag_out, tabbable, button, file_name, icon, tip, Field, Root, ACC, ACC_TEXT, BAD, BG, CARD, DIM, INK, LINE};
 
 const PAD_KEYS: &str = "1234567890qwertyuiop";
 const FORMATS: [(&str, Format); 5] = [
@@ -34,6 +34,8 @@ pub struct Kits {
     format: usize,
     normalize: bool,
     result: String,
+    /// Ordner des letzten Exports; die Ergebniszeile lässt sich von dort in eine DAW ziehen.
+    folder: Option<PathBuf>,
     /// Zählt die Ladevorgänge; nur der neueste wird angezeigt.
     generation: u64,
     /// Laufende Schreibvorgänge; solange einer läuft, zeigt ein Neuladen alte Werte und wird verworfen.
@@ -214,6 +216,7 @@ impl Root {
         let (tpl, global) = (self.text(Field::TplKit).to_string(), self.text(Field::TplGlobal).to_string());
         let opts = export::Options { format: FORMATS[self.kits.format].1, normalize: self.kits.normalize };
         self.kits.result = "Exportiere …".into();
+        self.kits.folder = None;
         self.db(
             cx,
             // Die Vorlagen im selben Job: getippt und gleich exportiert gilt die neue Vorlage.
@@ -226,6 +229,8 @@ impl Root {
                 Ok(r) => {
                     let skipped: Vec<_> = r.skipped.iter().map(|(p, w)| format!("{}: {w}", file_name(p))).collect();
                     this.kits.result = format!("{} Datei{} nach {}", r.written.len(), if r.written.len() == 1 { "" } else { "en" }, r.folder.display());
+                    this.kits.result += " · Zeile zieht den Ordner";
+                    this.kits.folder = Some(r.folder);
                     if !skipped.is_empty() {
                         this.kits.result += &format!(" · übersprungen: {}", skipped.join("; "));
                     }
@@ -371,6 +376,7 @@ impl Root {
                 button(format!("kit-{id}"), name, self.kits.current == Some(id), cx, move |this, _, cx| {
                     this.kits.current = Some(id);
                     this.kits.result.clear();
+                    this.kits.folder = None;
                     this.reload_kits(cx);
                 })
                 .aria_toggled(if self.kits.current == Some(id) { Toggled::True } else { Toggled::False })
@@ -429,7 +435,13 @@ impl Root {
                     .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
                     .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx)),
             ))
-            .child(div().text_color(rgb(DIM)).child(self.kits.result.clone()))
+            .child({
+                let line = div().id("result").text_color(rgb(DIM)).child(self.kits.result.clone());
+                match &self.kits.folder {
+                    Some(dir) => drag_out(line.cursor_grab(), dir.clone(), true),
+                    None => line,
+                }
+            })
             .child(row().items_start().children(cover).children(pads))
     }
 }

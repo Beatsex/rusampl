@@ -4,9 +4,13 @@
 
 **Blocked by:** 11
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 - [ ] Build läuft unter macOS
 - [ ] Audio-Device-Freigabe nach Inaktivität funktioniert
 - [ ] Datei-Drag in eine DAW funktioniert
-- [ ] Dateinamen-Bereinigung gilt für beide Systeme
+- [x] Dateinamen-Bereinigung gilt für beide Systeme
+
+## Comments
+
+2026-12-28: Build läuft in der Action `macOS`. Offen am Gerät: Audio-Freigabe nach Inaktivität und Datei-Drag in eine DAW.

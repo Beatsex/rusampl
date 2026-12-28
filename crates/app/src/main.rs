@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use futures::{channel::mpsc, StreamExt};
 use gpui::{
-    Role, Toggled,
+    ExternalDragPayload, FileDragPaths, Role, Toggled,
     actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
     SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowControlArea, WindowOptions,
@@ -48,6 +48,22 @@ pub const SELECT: u32 = 0xffffff16;
 pub const TILE: u32 = 0xffffff0d;
 /// Eigene Titelleiste nur unter Windows; macOS behält seine Ampel-Knöpfe in der Systemleiste.
 const CUSTOM_TITLEBAR: bool = cfg!(windows);
+
+/// Zeigt den Namen am Mauszeiger, während eine Datei oder ein Ordner gezogen wird.
+struct DragLabel(SharedString);
+
+impl gpui::Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().rounded_md().bg(rgb(CARD)).text_color(rgb(INK)).child(self.0.clone())
+    }
+}
+
+/// Macht ein Element zur Quelle eines Datei-Drags nach außen (Windows, macOS, Wayland).
+pub fn drag_out(d: Stateful<Div>, path: PathBuf, folder: bool) -> Stateful<Div> {
+    let name: SharedString = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into();
+    d.on_drag(path, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
+        .external_drag_payload(move |p: &PathBuf, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new([(p.clone(), folder)]))))
+}
 
 /// Die Symbole der Seitenleiste, in die exe eingebettet.
 struct Assets;
@@ -760,6 +776,8 @@ impl Root {
                     )
                     .child(icon("music", 0xff9f0a))
                     .children(columns(file_name(&e.path), e.tags.join(", "), info, secs))
+                    // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
+                    .when(!e.missing, |d| drag_out(d, PathBuf::from(&e.path), false))
                     .into_any_element()
             })
             .collect()

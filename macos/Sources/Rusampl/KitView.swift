@@ -36,7 +36,12 @@ struct KitView: View {
                 }
                 exportRow
                 templateRow
-                if !model.exportResult.isEmpty { Text(model.exportResult).foregroundStyle(.secondary) }
+                if let folder = model.exportFolder {
+                    Text(model.exportResult).foregroundStyle(.secondary)
+                        .onDrag { NSItemProvider(object: URL(fileURLWithPath: folder, isDirectory: true) as NSURL) }
+                } else if !model.exportResult.isEmpty {
+                    Text(model.exportResult).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .top) { cover }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), alignment: .top)], alignment: .leading) {
                     ForEach(Array(model.pads.enumerated()), id: \.element.id) { i, pad in padView(i, pad) }

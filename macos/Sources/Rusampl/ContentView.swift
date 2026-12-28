@@ -139,7 +139,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            Table(model.samples, selection: $model.selection) {
+            Table(of: Sample.self, selection: $model.selection) {
                 TableColumn("") { s in
                     Button { model.toggleFavorite(s) } label: { Image(systemName: s.favorite ? "star.fill" : "star") }
                         .buttonStyle(.plain)
@@ -165,6 +165,11 @@ struct ContentView: View {
                     Text(s.durationMs.map { String(format: "%.1f s", Double($0) / 1000) } ?? "").foregroundStyle(.secondary)
                 }
                 .width(60)
+            } rows: {
+                // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
+                ForEach(model.samples) { s in
+                    TableRow(s).itemProvider { s.missing ? nil : NSItemProvider(object: URL(fileURLWithPath: s.path) as NSURL) }
+                }
             }
             .alternatingRowBackgrounds(.disabled)
             .scrollContentBackground(.hidden)

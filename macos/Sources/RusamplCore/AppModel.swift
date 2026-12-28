@@ -48,6 +48,8 @@ public final class AppModel {
     public var template = ""
     public var globalTemplate = ""
     public private(set) var exportResult = ""
+    /// Ordner des letzten Exports, zum Ziehen in eine DAW.
+    public private(set) var exportFolder: String?
 
     @ObservationIgnored private var listTask: Task<Void, Never>?
     @ObservationIgnored private var peakTask: Task<Void, Never>?
@@ -274,6 +276,7 @@ public final class AppModel {
 
     public func selectKit(_ id: Int64) {
         exportResult = ""
+        exportFolder = nil
         kitJob { _ in id }
     }
 
@@ -336,6 +339,7 @@ public final class AppModel {
         guard !dest.isEmpty else { error = "Zielordner fehlt"; return }
         let (own, global) = (template, globalTemplate)
         exportResult = "Exportiere …"
+        exportFolder = nil
         run(on: writes, { lib in
             // Die Vorlagen im selben Job: getippt und gleich exportiert gilt die neue Vorlage.
             try lib.setTemplate(kit: kit, template: own)
@@ -344,7 +348,8 @@ public final class AppModel {
         }) { model, result in
             switch result {
             case .success(let r):
-                model.exportResult = "\(r.written) Dateien nach \(r.folder)"
+                model.exportResult = "\(r.written) Dateien nach \(r.folder) · Zeile zieht den Ordner"
+                model.exportFolder = r.folder
                 if !r.skipped.isEmpty { model.exportResult += " · übersprungen: " + r.skipped.joined(separator: "; ") }
             case .failure(let e):
                 model.exportResult = ""
