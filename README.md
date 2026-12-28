@@ -1,0 +1,78 @@
+# rusampl
+
+Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Kit weiterzugeben. Die Audiodateien bleiben, wo sie sind, und werden nie verändert.
+
+## Funktionen
+
+**Library**
+- Ordner hinzufügen; alle Unterordner werden eingelesen (WAV, AIFF, FLAC, MP3, OGG) und live überwacht
+- Ordnerbaum, virtuelle Liste und Suche über Name, Pfad und Tags
+- Filter nach Favoriten, Tag, BPM-Bereich und Tonart
+- Eigene Tags; BPM und Tonart werden erkannt und lassen sich von Hand überschreiben
+- Umbenannte oder verschobene Dateien werden am Inhalt wiedererkannt und behalten Favoriten, Tags und Kit-Einträge
+
+**Vorhören**
+- Farbige Wellenform (Bässe rot, Mitten grün, Höhen blau)
+- Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
+- Start, Ende und Gain einstellen
+
+**Kits**
+- Samples nach Kategorien sammeln, dasselbe Sample mit eigenem Trim und Gain je Kit
+- Als Pads mit der Tastatur spielen
+- Cover-Bild
+- Export als Ordner je Kategorie: WAV 16/24/32f, FLAC oder Original, optional auf -1 dBFS normalisiert
+- Dateinamen per Vorlage mit `{name}`, `{kategorie}`, `{nummer}`, `{bpm}`, `{tonart}`
+
+Noch nicht da: Drag & Drop von Samples in die DAW.
+
+## Bauen
+
+Gebraucht wird ein aktuelles [Rust](https://rustup.rs).
+
+### Windows
+
+```sh
+cargo run --release -p rusampl-app
+```
+
+Das Glas hinter dem Fenster gibt es nur unter Windows. Vor Windows 11 24H2 kann es das Fenster aus Screenshots und Bildschirmfreigaben ausblenden.
+
+### macOS
+
+Braucht macOS 26 und das passende Xcode.
+
+```sh
+macos/build.sh
+open macos/build/rusampl.app
+```
+
+Die App ist nur ad-hoc signiert.
+
+## Tastatur
+
+Unter macOS `Cmd`, unter Windows `Strg`.
+
+| Taste | Aktion |
+| --- | --- |
+| `↑` `↓` | Sample wählen |
+| `Enter`, `Leertaste` | Abspielen |
+| `Esc` | Stoppen |
+| `Strg/Cmd` + `F` | Suchen |
+| `Strg/Cmd` + `D` | Favorit |
+| `←` `→` auf der Wellenform | Start verschieben, mit `Umschalt` das Ende |
+| `1`–`0`, `Q`–`P` | Pads bei offener Kit-Ansicht |
+
+## Aufbau
+
+| Pfad | Inhalt |
+| --- | --- |
+| `crates/core` | Rust-Kern: Scan, SQLite-Index, Wiedergabe, Analyse, Export |
+| `crates/app` | Oberfläche für Windows (GPUI) |
+| `macos/`, `crates/ffi` | Oberfläche für den Mac (SwiftUI) und die Brücke zum Kern (UniFFI) |
+| `src-tauri/`, `ui/` | Alte Tauri-Oberfläche, wird noch abgelöst |
+
+Tests: `cargo test -p rusampl-core -p rusampl-app`
+
+Begriffe stehen in [CONTEXT.md](CONTEXT.md), Entscheidungen in [docs/adr](docs/adr).
+
+Die Library-Datenbank liegt unter `%APPDATA%\app.rusampl\library.db` (Windows) bzw. `~/Library/Application Support/app.rusampl/library.db` (macOS).
