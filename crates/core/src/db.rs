@@ -1,4 +1,4 @@
-use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 
 /// Migrationen in Reihenfolge; Index + 1 = `user_version` nach Anwendung.
@@ -63,6 +63,10 @@ ALTER TABLE kit_entry ADD COLUMN gain REAL NOT NULL DEFAULT 1;
 r#"
 CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 ALTER TABLE kit ADD COLUMN name_template TEXT;
+"#,
+// Cover-Bild pro Kit: nur der Pfad, das Original bleibt, wo es ist.
+r#"
+ALTER TABLE kit ADD COLUMN cover TEXT;
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -71,6 +75,15 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
 
 pub fn open_in_memory() -> rusqlite::Result<Connection> {
     init(Connection::open_in_memory()?)
+}
+
+/// Gemerkte Einstellung der Oberflächen; `None`: nie gesetzt.
+pub fn setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM setting WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute("INSERT OR REPLACE INTO setting(key, value) VALUES (?1, ?2)", [key, value]).map(drop)
 }
 
 fn init(mut conn: Connection) -> rusqlite::Result<Connection> {
@@ -141,6 +154,15 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn settings_are_overwritten_and_start_unset() {
+        let conn = open_in_memory().unwrap();
+        assert_eq!(setting(&conn, "auto_play").unwrap(), None);
+        set_setting(&conn, "auto_play", "1").unwrap();
+        set_setting(&conn, "auto_play", "0").unwrap();
+        assert_eq!(setting(&conn, "auto_play").unwrap().as_deref(), Some("0"));
     }
 
     #[test]

@@ -1,7 +1,11 @@
 // Native Oberfläche (ADR 0002): virtuelle Sample-Liste mit Filtern, Seitenleiste, Detail-Deck und Kits.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod detail;
+mod folders;
+mod glass;
 mod kits;
+mod layout;
+mod settings;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -12,31 +16,55 @@ use std::time::Duration;
 
 use futures::{channel::mpsc, StreamExt};
 use gpui::{
+    ExternalDragPayload, FileDragPaths, Role, Toggled,
     actions, div, prelude::*, px, rgb, rgba, size, svg, uniform_list, AnyElement, AnyView, App, AssetSource, Bounds, Context, Div,
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
-    SharedString, Stateful, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
 use rusampl_core::engine::Player;
 use rusampl_core::rusqlite::Connection;
 use rusampl_core::{analysis, db, mark, scan, watch};
+use layout::Pane;
 use scan::Entry;
 
 const BATCH: usize = 500;
-const ROW_H: Pixels = px(28.);
+const ROW_H: Pixels = px(30.);
 const DEBOUNCE: Duration = Duration::from_millis(120);
 
-// Farben wie in rustyfiles (dunkel, lila Akzent).
-pub const BG: u32 = 0x202020;
-pub const PANEL: u32 = 0x1c1c1c;
+// Dunkle Palette von rustyfiles, deckend gerechnet: flache, fast schwarze Flächen, feine Linien, drei Textstufen.
+pub const BG: u32 = 0x1c1c1c;
+pub const PANEL: u32 = 0x181818;
 pub const CARD: u32 = 0x262626;
-pub const LINE: u32 = 0x333333;
-pub const INK: u32 = 0xececec;
-pub const DIM: u32 = 0x9a9a9a;
+pub const FIELD: u32 = 0x141414;
+pub const LINE: u32 = 0x2c2c2c;
+pub const INK: u32 = 0xf0f0f0;
+pub const DIM: u32 = 0xb0b0b0;
+pub const FAINT: u32 = 0x808080;
 pub const ACC: u32 = 0xbba6e6;
 pub const ACC_TEXT: u32 = 0x1b1426;
 pub const BAD: u32 = 0xff99a4;
 pub const HOVER: u32 = 0xffffff0f;
-pub const SELECT: u32 = 0xffffff12;
+pub const SELECT: u32 = 0xffffff16;
+/// Füllung ruhender Knöpfe.
+pub const TILE: u32 = 0xffffff0d;
+/// Eigene Titelleiste nur unter Windows; macOS behält seine Ampel-Knöpfe in der Systemleiste.
+const CUSTOM_TITLEBAR: bool = cfg!(windows);
+
+/// Zeigt den Namen am Mauszeiger, während eine Datei oder ein Ordner gezogen wird.
+struct DragLabel(SharedString);
+
+impl gpui::Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px_2().py_1().rounded_md().bg(rgb(CARD)).text_color(rgb(INK)).child(self.0.clone())
+    }
+}
+
+/// Macht ein Element zur Quelle eines Datei-Drags nach außen (Windows, macOS, Wayland).
+pub fn drag_out(d: Stateful<Div>, path: PathBuf, folder: bool) -> Stateful<Div> {
+    let name: SharedString = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into();
+    d.on_drag(path, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
+        .external_drag_payload(move |p: &PathBuf, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new([(p.clone(), folder)]))))
+}
 
 /// Die Symbole der Seitenleiste, in die exe eingebettet.
 struct Assets;
@@ -49,6 +77,16 @@ impl AssetSource for Assets {
             "grid" => include_str!("../assets/grid.svg"),
             "play" => include_str!("../assets/play.svg"),
             "folder" => include_str!("../assets/folder.svg"),
+            "star_filled" => include_str!("../assets/star_filled.svg"),
+            "chevron_right" => include_str!("../assets/chevron_right.svg"),
+            "chevron_down" => include_str!("../assets/chevron_down.svg"),
+            "close" => include_str!("../assets/close.svg"),
+            "music" => include_str!("../assets/music.svg"),
+            "search" => include_str!("../assets/search.svg"),
+            "minus" => include_str!("../assets/minus.svg"),
+            "square" => include_str!("../assets/square.svg"),
+            "copy" => include_str!("../assets/copy.svg"),
+            "settings" => include_str!("../assets/settings.svg"),
             _ => return Ok(None),
         };
         Ok(Some(Cow::Borrowed(svg.as_bytes())))
@@ -59,7 +97,7 @@ impl AssetSource for Assets {
     }
 }
 
-actions!(rusampl, [Next, Prev, Play, Escape, FocusSearch, Submit]);
+actions!(rusampl, [Next, Prev, Play, Escape, FocusSearch, Submit, TabNext, TabPrev, Favorite]);
 
 /// Alle Textfelder; der Wert steht in `Root::texts`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,6 +131,7 @@ struct Filter {
     tag: String,
     bpm: Option<(f64, f64)>,
     key: String,
+    folder: String,
 }
 
 /// BPM-Bereich aus den beiden Feldern; eine leere Grenze ist offen.
@@ -167,6 +206,9 @@ pub struct Root {
     watch_task: Option<Task<()>>,
     pub detail: detail::Detail,
     pub kits: kits::Kits,
+    folders: folders::Folders,
+    layout: layout::Layout,
+    settings: settings::Settings,
 }
 
 /// Dieselbe Datei wie die Tauri-App (`app_data_dir` mit Kennung `app.rusampl`).
@@ -188,7 +230,7 @@ fn open_db() -> Result<Connection, String> {
 
 fn send_rows(f: &Filter, cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
     let conn = open_db()?;
-    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, BATCH, cancel, |batch| {
+    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, BATCH, cancel, |batch| {
         let _ = tx.unbounded_send(Ok(batch));
     })
     .map_err(|e| e.to_string())?;
@@ -215,6 +257,59 @@ pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> A
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
+/// Symbol in Textgröße; SVG erbt die Textfarbe nicht.
+pub fn icon(name: &'static str, color: u32) -> Svg {
+    svg().path(name).size(px(12.)).flex_none().text_color(rgb(color))
+}
+
+/// Kurzer Akzentbalken links an der gewählten Zeile, wie in rustyfiles; die Zeile muss `relative` sein.
+pub fn selection_bar() -> Div {
+    div().absolute().left_0().top(px(8.)).bottom(px(8.)).w(px(3.)).rounded_full().bg(rgb(ACC))
+}
+
+/// Titelleiste: Name zum Ziehen, rechts die Fensterknöpfe, die Windows selbst bedient.
+fn titlebar(maximized: bool) -> Div {
+    let caption = |id: &'static str, name: &'static str, area, hover: u32| {
+        div()
+            .id(id)
+            .w(px(46.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .hover(move |s| s.bg(rgba(hover)))
+            .window_control_area(area)
+            .child(icon(name, INK))
+    };
+    div()
+        .h(px(32.))
+        .flex_none()
+        .flex()
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(rgb(DIM))
+                .window_control_area(WindowControlArea::Drag)
+                .child(icon("wave", ACC))
+                .child("rusampl"),
+        )
+        .child(caption("min", "minus", WindowControlArea::Min, 0xffffff17))
+        .child(caption("max", if maximized { "copy" } else { "square" }, WindowControlArea::Max, 0xffffff17))
+        .child(caption("close", "close", WindowControlArea::Close, 0xc42b1cff))
+}
+
+/// Per Tab erreichbar (Enter und Leertaste lösen den Klick aus), für Screenreader benannt.
+/// Den sichtbaren Fokus zeigt der Rand, den das Element deshalb haben muss.
+pub fn tabbable(d: Stateful<Div>, role: Role, label: impl Into<SharedString>) -> Stateful<Div> {
+    d.tab_index(0).focus_visible(|s| s.border_color(rgb(INK))).role(role).aria_label(label)
+}
+
 /// Knopf oder Chip; `on` hebt den gewählten Zustand hervor.
 pub fn button(
     id: impl Into<SharedString>,
@@ -223,26 +318,30 @@ pub fn button(
     cx: &mut Context<Root>,
     action: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> Stateful<Div> {
-    let id: SharedString = id.into();
-    div()
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
+    let chip = div()
         .id(id)
         .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
         .px_2()
         .py(px(3.))
         .rounded_md()
         .cursor_pointer()
         .border_1()
-        .border_color(if on { rgb(ACC) } else { rgb(LINE) })
-        .bg(if on { rgb(ACC) } else { rgb(CARD) })
+        .border_color(if on { rgb(ACC) } else { rgba(0xffffff14) })
+        .bg(if on { rgb(ACC) } else { rgba(TILE) })
         .text_color(if on { rgb(ACC_TEXT) } else { rgb(INK) })
-        .hover(move |s| s.border_color(rgb(if on { INK } else { ACC })))
+        .hover(move |s| if on { s.border_color(rgb(INK)) } else { s.bg(rgba(SELECT)) })
         .active(|s| s.opacity(0.7))
-        .child(label.into())
+        .child(label.clone())
         .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
             action(this, window, cx);
             cx.notify();
-        }))
+        }));
+    tabbable(chip, Role::Button, label)
 }
 
 impl Root {
@@ -264,13 +363,22 @@ impl Root {
             watch_task: None,
             detail: detail::Detail::default(),
             kits: kits::Kits::default(),
+            folders: folders::Folders::new(cx.focus_handle()),
+            layout: layout::Layout::default(),
+            settings: settings::Settings::default(),
         };
         if let Some(path) = db_path() {
             // Läuft bis zum Prozessende; der Thread endet mit der App.
             analysis::spawn(path, Default::default());
         }
         root.load(Duration::ZERO, false, cx);
+        root.load_settings(cx);
+        root.load_folders(cx);
         root.start_watching(cx);
+        root.db(cx, |c| scan::rescan(c).map_err(|e| e.to_string()), |this, _, cx| {
+            this.load(Duration::ZERO, true, cx);
+            this.load_folders(cx);
+        });
         root
     }
 
@@ -313,9 +421,9 @@ impl Root {
         .detach();
     }
 
-    /// Ordnerauswahl des Systems; `done` bekommt den gewählten Ordner.
-    pub fn pick_folder(&mut self, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    /// Auswahldialog des Systems für eine Datei (`files`) oder einen Ordner; `done` bekommt den gewählten Pfad.
+    pub fn pick_path(&mut self, files: bool, cx: &mut Context<Self>, done: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files, directories: !files, multiple: false, prompt: None });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(dir) = paths.into_iter().next() else { return };
@@ -357,7 +465,11 @@ impl Root {
                 return;
             }
             while rx.next().await.is_some() {
-                if this.update(cx, |this, cx| this.load(Duration::ZERO, true, cx)).is_err() {
+                let reload = this.update(cx, |this, cx| {
+                    this.load(Duration::ZERO, true, cx);
+                    this.load_folders(cx);
+                });
+                if reload.is_err() {
                     break;
                 }
             }
@@ -366,13 +478,14 @@ impl Root {
 
     /// Die Tauri-App hat keinen Weg, Ordner aufzunehmen; ohne ihn bliebe die native Library leer.
     fn add_folder(&mut self, cx: &mut Context<Self>) {
-        self.pick_folder(cx, |this, dir, cx| {
+        self.pick_path(false, cx, |this, dir, cx| {
             this.error = Some(format!("Scanne {} …", dir.display()));
             this.db(
                 cx,
                 move |c| scan::scan_folder(c, &dir).map_err(|e| e.to_string()),
                 |this, _, cx| {
                     this.load(Duration::ZERO, true, cx);
+                    this.load_folders(cx);
                     this.start_watching(cx);
                 },
             );
@@ -391,6 +504,7 @@ impl Root {
             tag: self.text(Field::Tag).to_string(),
             bpm: bpm_range(self.text(Field::BpmMin), self.text(Field::BpmMax)),
             key: self.text(Field::Key).to_string(),
+            folder: self.folders.current.clone().unwrap_or_default(),
         };
         let (tx, mut rx) = mpsc::unbounded();
         // Ein ersetzter Task wird verworfen, die Abfrage startet dann gar nicht erst.
@@ -444,6 +558,9 @@ impl Root {
         // Auswahl weggefiltert: Wellenform, Trim und Felder des alten Samples verschwinden.
         if done && self.selected.is_none() {
             self.clear_detail();
+        } else if done && keep {
+            // Die Überwachung hat neu geladen: die Datei der Auswahl kann sich geändert haben.
+            self.load_wave(cx);
         }
         cx.notify();
     }
@@ -478,7 +595,10 @@ impl Root {
 
     fn changed(&mut self, field: Field, cx: &mut Context<Self>) {
         if field.filters() {
+            self.settings.open = false;
             self.load(DEBOUNCE, false, cx);
+        } else if field == Field::Dest {
+            self.save_settings(cx);
         }
     }
 
@@ -495,7 +615,7 @@ impl Root {
         self.select(self.selected.unwrap_or(0), true, cx);
     }
 
-    fn escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    fn escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
         self.player.stop();
         match self.active {
             Some(Field::Query) if !self.text(Field::Query).is_empty() => {
@@ -503,14 +623,39 @@ impl Root {
                 self.changed(Field::Query, cx);
             }
             Some(_) => self.set_active(None, cx),
-            None => {}
+            // Vom Bedienelement zurück zu Liste und Pads.
+            None => {
+                self.settings.open = false;
+                window.focus(&self.focus, cx)
+            }
         }
         cx.notify();
     }
 
-    fn focus_search(&mut self, _: &FocusSearch, _: &mut Window, cx: &mut Context<Self>) {
+    fn focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        // Sonst bliebe der Fokus auf einem Bedienelement, und Enter würde es auslösen.
+        window.focus(&self.focus, cx);
+        self.settings.open = false;
         self.set_active(Some(Field::Query), cx);
         cx.notify();
+    }
+
+    fn tab_next(&mut self, _: &TabNext, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active(None, cx);
+        window.focus_next(cx);
+        cx.notify();
+    }
+
+    fn tab_prev(&mut self, _: &TabPrev, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_active(None, cx);
+        window.focus_prev(cx);
+        cx.notify();
+    }
+
+    fn favorite(&mut self, _: &Favorite, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.selected.filter(|_| !self.settings.open) {
+            self.toggle_favorite(ix, cx);
+        }
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -530,7 +675,7 @@ impl Root {
         let command = (mods.control || mods.platform) && !mods.alt;
         let Some(f) = self.active else {
             // Pad-Tasten: nur bei offener Kit-Ansicht und nicht beim Tippen; Halten löst nicht erneut aus.
-            if self.kits.open && !command && !mods.alt && !event.is_held {
+            if self.kits.open && !self.settings.open && !command && !mods.alt && !event.is_held {
                 self.tap_key(&key.key);
             }
             return;
@@ -556,7 +701,9 @@ impl Root {
             (false, true) => (format!("{value}▏"), INK),
             (false, false) => (value.to_string(), INK),
         };
-        div()
+        let name = hint.trim_end_matches([' ', '⏎']);
+        let value = value.to_string();
+        let field = div()
             .id(("field", f as usize))
             .w(px(width))
             .flex_none()
@@ -566,7 +713,7 @@ impl Root {
             .overflow_hidden()
             .whitespace_nowrap()
             .cursor_text()
-            .bg(rgb(CARD))
+            .bg(rgb(FIELD))
             .border_1()
             .border_color(if active { rgb(ACC) } else { rgb(LINE) })
             .text_color(rgb(color))
@@ -575,7 +722,8 @@ impl Root {
                 cx.stop_propagation();
                 this.set_active(Some(f), cx);
                 cx.notify();
-            }))
+            }));
+        tabbable(field, Role::TextInput, name).aria_value(value)
     }
 
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -599,6 +747,16 @@ impl Root {
                 let secs = e.duration_ms.map(|ms| format!("{:.1} s", ms as f64 / 1000.)).unwrap_or_default();
                 div()
                     .id(ix)
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!(
+                        "{}{}{}",
+                        file_name(&e.path),
+                        if e.favorite { ", Favorit" } else { "" },
+                        if e.missing { ", fehlt" } else { "" }
+                    ))
+                    .aria_selected(selected)
+                    .when(selected, |d| d.aria_active_descendant())
+                    .relative()
                     .h(ROW_H)
                     .w_full()
                     .px_3()
@@ -607,8 +765,8 @@ impl Root {
                     .items_center()
                     .rounded_md()
                     .when(!selected, |d| d.hover(|s| s.bg(rgba(HOVER))))
-                    .when(selected, |d| d.bg(rgba(SELECT)))
-                    .when(e.missing, |d| d.opacity(0.5).line_through())
+                    .when(selected, |d| d.bg(rgba(SELECT)).child(selection_bar()))
+                    .when(e.missing, |d| d.opacity(0.7).line_through())
                     .tooltip(tip(e.path.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_active(None, cx);
@@ -617,48 +775,68 @@ impl Root {
                     .child(
                         div()
                             .id(("fav", ix))
+                            .role(Role::Button)
+                            .aria_label("Favorit")
+                            .aria_toggled(if e.favorite { Toggled::True } else { Toggled::False })
                             .flex_none()
                             .w(px(20.))
-                            .text_color(if e.favorite { rgb(ACC) } else { rgb(DIM) })
-                            .child(if e.favorite { "★" } else { "☆" })
+                            .child(if e.favorite { icon("star_filled", ACC) } else { icon("star", DIM) })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_favorite(ix, cx)
                             })),
                     )
+                    .child(icon("music", 0xff9f0a))
                     .children(columns(file_name(&e.path), e.tags.join(", "), info, secs))
+                    // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
+                    .when(!e.missing, |d| drag_out(d, PathBuf::from(&e.path), false))
                     .into_any_element()
             })
             .collect()
     }
 
     fn show_favorites(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.open = false;
         if self.favorites != on {
             self.favorites = on;
             self.load(Duration::ZERO, false, cx);
         }
     }
 
-    fn sidebar(&mut self, cx: &mut Context<Self>) -> Div {
+    /// „Alle Samples": weder Ordner noch Favoriten.
+    fn show_all(&mut self, cx: &mut Context<Self>) {
+        self.settings.open = false;
+        if self.favorites || self.folders.current.is_some() {
+            self.favorites = false;
+            self.folders.current = None;
+            self.load(Duration::ZERO, false, cx);
+        }
+    }
+
+    fn sidebar(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let auto = if self.auto { "Auto-Play: an" } else { "Auto-Play: aus" };
         div()
-            .w(px(190.))
+            .w(px(width))
             .flex_none()
             .flex()
             .flex_col()
+            .min_h_0()
             .gap_1()
-            .pr_2()
-            .child(nav("all", "wave", "Alle Samples", !self.favorites, cx, |this, cx| this.show_favorites(false, cx)))
-            .child(nav("favonly", "star", "Favoriten", self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
-            .child(nav("kits", "grid", "Kits", self.kits.open, cx, |this, cx| this.toggle_kits(cx)))
-            .child(div().flex_1())
-            .child(nav("auto", "play", auto, false, cx, |this, _| this.auto = !this.auto))
+            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
+            .child(nav("favonly", "star", "Favoriten", !self.settings.open && self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
+            .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open && !self.settings.open, |d| d.text_color(rgb(ACC))))
+            .child(div().flex_none().px_3().pt_2().text_size(px(11.)).text_color(rgb(FAINT)).child("Ordner"))
+            .child(self.folder_tree(cx))
+            .child(div().flex_none().mx_2().h(px(1.)).bg(rgb(LINE)))
+            .child(nav("auto", "play", auto, false, cx, |this, cx| this.toggle_auto(cx)))
             .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
+            .child(nav("settings", "settings", "Einstellungen", self.settings.open, cx, |this, cx| this.toggle_settings(cx)))
     }
 
     /// Leere Liste: sagen, was als Nächstes zu tun ist.
     fn empty(&mut self, cx: &mut Context<Self>) -> Div {
         let filtered = self.favorites
+            || self.folders.current.is_some()
             || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
         let (title, hint) = if filtered {
             ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
@@ -687,7 +865,7 @@ fn nav(
     cx: &mut Context<Root>,
     action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
 ) -> Stateful<Div> {
-    div()
+    let item = div()
         .id(id)
         .flex()
         .items_center()
@@ -707,7 +885,8 @@ fn nav(
             cx.stop_propagation();
             action(this, cx);
             cx.notify();
-        }))
+        }));
+    tabbable(item, Role::Button, label).aria_toggled(if on { Toggled::True } else { Toggled::False })
 }
 
 /// Name, Tags, BPM/Tonart und Dauer; Kopfzeile und Zeilen teilen die Breiten.
@@ -723,14 +902,21 @@ fn columns(name: String, tags: String, info: String, secs: String) -> [Div; 4] {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let glass = glass::running(window);
         let count = self.rows.entries.len();
-        let status = self.error.clone().unwrap_or_else(|| format!("{count} Samples"));
+        let status = self.error.clone().unwrap_or_else(|| format!("{count} Sample{}", if count == 1 { "" } else { "s" }));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
-        let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_full().flex().items_center();
+        let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_lg().flex().items_center();
         let header = div()
             .gap_2()
             .flex()
-            .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .relative()
+                    .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).w_full().pl(px(34.)))
+                    .child(icon("search", FAINT).absolute().left(px(12.)).top(px(11.))),
+            )
             .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
             .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
             .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
@@ -746,19 +932,34 @@ impl Render for Root {
             .text_xs()
             .text_color(rgb(DIM))
             .child(div().flex_none().w(px(20.)))
+            .child(div().flex_none().w(px(12.)))
             .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into()));
         let list = uniform_list("samples", count, cx.processor(|this, range, _window, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(96.))
             .px_1();
-        let kits = self.kits.open.then(|| self.kit_view(cx));
+        let kits_h = self.pane(Pane::Kits, window);
+        let kits = self.kits.open.then(|| (self.divider(Pane::Kits, cx), self.kit_view(cx).h(px(kits_h))));
+        let sidebar_w = self.pane(Pane::Sidebar, window);
         let detail = self.detail_view(window, cx);
+        if detail.is_none() || self.settings.open {
+            glass::lens(window, None);
+        }
         // Während des Ladens keine "leer"-Meldung, sonst blitzt sie beim Start auf.
         let empty = (count == 0 && !self.rows.stale).then(|| self.empty(cx));
         let mut keys = KeyContext::default();
         keys.add("Root");
+        // Liegt der Fokus auf einem Bedienelement, gehören Enter, Leertaste und Pfeile ihm.
+        let on_control = window.focused(cx).is_some_and(|h| h != self.focus && self.focus.contains(&h, window));
         match self.active {
+            // Die Liste ist verdeckt: Pfeile, Enter und Leertaste dürfen nichts abspielen.
+            _ if self.settings.open => {
+                if self.active.is_some() {
+                    keys.add("edit");
+                }
+            }
+            None if on_control => {}
             None => {
                 keys.add("list");
                 keys.add("idle");
@@ -773,17 +974,22 @@ impl Render for Root {
             .flex_col()
             .overflow_hidden()
             .rounded_lg()
-            .bg(rgb(PANEL))
+            .bg(glass::surface(PANEL, glass, 0x59))
             .border_1()
             .border_color(rgb(LINE))
             .child(div().h_3())
-            .children(detail)
-            .child(match empty {
-                Some(empty) => empty,
-                None => div().flex_1().min_h_0().flex().flex_col().child(cols).child(list),
+            .map(|d| {
+                if self.settings.open {
+                    return d.child(self.settings_view(cx));
+                }
+                d.children(detail)
+                    .child(match empty {
+                        Some(empty) => empty,
+                        None => div().flex_1().min_h(px(120.)).flex().flex_col().child(cols).child(list),
+                    }.id("list").role(Role::ListBox).aria_label("Samples"))
+                    .when_some(kits, |d, (handle, kits)| d.child(handle).child(kits))
             })
-            .children(kits)
-            .child(div().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
+            .child(div().flex_none().px_3().py_1().border_t_1().border_color(rgb(LINE)).text_color(rgb(DIM)).child(status));
         div()
             .track_focus(&self.focus)
             .key_context(keys)
@@ -793,23 +999,40 @@ impl Render for Root {
             .on_action(cx.listener(Self::escape))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::tab_next))
+            .on_action(cx.listener(Self::tab_prev))
+            .on_action(cx.listener(Self::favorite))
             .on_key_down(cx.listener(Self::key_down))
             // Klick daneben verlässt das Textfeld; Felder und Zeilen setzen danach ihr eigenes.
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.set_active(None, cx)))
+            // Mit der Maus bleibt der Fokus bei Liste und Pads, sonst nähme ein Klick ihnen die Tasten.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.set_active(None, cx)
+            }))
             .on_mouse_move(cx.listener(Self::drag_move))
+            .on_mouse_move(cx.listener(Self::resize_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::resize_end))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::resize_end))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::drag_end))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::drag_end))
             .size_full()
             .flex()
             .flex_col()
-            .p_2()
-            .gap_2()
-            .font_family("Segoe UI")
             .text_size(px(13.))
-            .bg(rgb(BG))
+            .bg(glass::surface(BG, glass, 0x40))
             .text_color(rgb(INK))
-            .child(header)
-            .child(div().flex_1().min_h_0().flex().child(self.sidebar(cx)).child(main))
+            .when(CUSTOM_TITLEBAR, |d| d.child(titlebar(window.is_maximized())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .p_2()
+                    .gap_2()
+                    .child(header)
+                    .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main)),
+            )
     }
 }
 
@@ -823,16 +1046,26 @@ fn main() {
             KeyBinding::new("enter", Submit, Some("edit")),
             KeyBinding::new("escape", Escape, Some("Root")),
             KeyBinding::new("ctrl-f", FocusSearch, Some("Root")),
+            KeyBinding::new("cmd-f", FocusSearch, Some("Root")),
+            KeyBinding::new("tab", TabNext, Some("Root")),
+            KeyBinding::new("shift-tab", TabPrev, Some("Root")),
+            KeyBinding::new("ctrl-d", Favorite, Some("Root")),
+            KeyBinding::new("cmd-d", Favorite, Some("Root")),
         ]);
         let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.), px(520.))),
-                titlebar: Some(TitlebarOptions { title: Some("rusampl".into()), ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("rusampl".into()),
+                    appears_transparent: CUSTOM_TITLEBAR,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             |window, cx| {
+                glass::attach(window);
                 let root = cx.new(Root::new);
                 root.read(cx).focus.clone().focus(window, cx);
                 root

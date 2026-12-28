@@ -1,7 +1,8 @@
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::Accessor;
 use rusqlite::{params, Connection};
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 const AUDIO_EXT: &[&str] = &["wav", "flac", "mp3", "ogg", "aif", "aiff"];
 
@@ -36,6 +37,21 @@ pub fn scan_folder(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanR
     }
     index_tree(conn, root, &mut report)?;
     Ok(report)
+}
+
+/// Holt nach, was sich bei geschlossener App in den Library-Ordnern geändert hat.
+pub fn rescan(conn: &mut Connection) -> rusqlite::Result<()> {
+    let roots = conn
+        .prepare("SELECT path FROM library_folder")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for root in roots {
+        // Ein abgezogenes Laufwerk soll seine Samples nicht als fehlend markieren.
+        if Path::new(&root).is_dir() {
+            scan_folder(conn, Path::new(&root))?;
+        }
+    }
+    Ok(())
 }
 
 /// Indexiert alle Audiodateien unter `root` (ohne den Ordner zu registrieren).
@@ -103,7 +119,7 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let path_s = path.to_string_lossy();
 
-    let tx = conn.transaction()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     // Wiedererkennung (ADR-0001): neuer Pfad + Hash eines fehlenden Samples -> dessen Zeile (und damit
     // Favoriten, Tags, Kit-Einträge) zieht auf den neuen Pfad um.
     // Bei mehreren Kandidaten (Duplikate) gewinnt der mit gleichem Dateinamen, sonst die kleinste id.
@@ -197,7 +213,7 @@ pub fn list_filtered(
     key: &str,
 ) -> rusqlite::Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, "", |e| {
         out.push(e);
         true
     })?;
@@ -212,6 +228,7 @@ fn for_each_entry(
     tag: &str,
     bpm: Option<(f64, f64)>,
     key: &str,
+    folder: &str,
     mut on_entry: impl FnMut(Entry) -> bool,
 ) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare(
@@ -225,9 +242,10 @@ fn for_each_entry(
            AND (?3 = '' OR EXISTS(SELECT 1 FROM tag WHERE sample_id = s.id AND name = ?3))
            AND (?4 IS NULL OR s.bpm BETWEEN ?4 AND ?5)
            AND (?6 = '' OR s.key = ?6 COLLATE NOCASE)
+           AND (?7 = '' OR substr(s.path, 1, length(rtrim(?7, '\\/')) + 1) = rtrim(?7, '\\/') || ?8)
          ORDER BY s.path",
     )?;
-    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim()], |r| {
+    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim(), folder, std::path::MAIN_SEPARATOR.to_string()], |r| {
         let tags: Option<String> = r.get(4)?;
         Ok(Entry {
             path: r.get(0)?,
@@ -250,7 +268,8 @@ fn for_each_entry(
     Ok(())
 }
 
-/// Wie `list_filtered`, aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
+/// Wie `list_filtered`, zusätzlich auf `folder` samt Unterordnern (leer: alle),
+/// aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
 pub fn list_batched(
     conn: &Connection,
     query: &str,
@@ -258,13 +277,14 @@ pub fn list_batched(
     tag: &str,
     bpm: Option<(f64, f64)>,
     key: &str,
+    folder: &str,
     batch: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_batch: impl FnMut(Vec<Entry>),
 ) -> rusqlite::Result<()> {
     use std::sync::atomic::Ordering;
     let mut buf = Vec::with_capacity(batch);
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, |e| {
         buf.push(e);
         if buf.len() == batch {
             on_batch(std::mem::replace(&mut buf, Vec::with_capacity(batch)));
@@ -275,6 +295,50 @@ pub fn list_batched(
         on_batch(buf);
     }
     Ok(())
+}
+
+/// Zeile des Ordnerbaums.
+#[derive(Debug)]
+pub struct Folder {
+    pub path: String,
+    /// 0: Library-Ordner.
+    pub depth: usize,
+    pub children: bool,
+}
+
+/// Ordnerbaum aus den Pfaden in der Datenbank, Eltern vor Kindern: alle Library-Ordner,
+/// darunter die Unterordner mit nicht fehlenden Samples.
+pub fn folders(conn: &Connection) -> rusqlite::Result<Vec<Folder>> {
+    let paths = |sql: &str| -> rusqlite::Result<Vec<String>> { conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect() };
+    let mut roots = paths("SELECT path FROM library_folder")?;
+    roots.sort_by(|a, b| Path::new(a).cmp(Path::new(b)));
+    let samples = paths("SELECT path FROM sample WHERE missing = 0")?;
+    let mut out = Vec::new();
+    for root in roots {
+        let top = Path::new(&root);
+        // `PathBuf` sortiert nach Bestandteilen: Eltern stehen vor ihren Kindern.
+        let mut dirs = BTreeSet::<PathBuf>::new();
+        for sample in &samples {
+            for dir in Path::new(sample).ancestors().skip(1).take_while(|d| d.starts_with(top) && *d != top) {
+                // Ein schon bekannter Ordner hat auch schon alle Eltern.
+                if !dirs.insert(dir.to_path_buf()) {
+                    break;
+                }
+            }
+        }
+        let depth = |d: &Path| d.components().count() - top.components().count();
+        let mut below = dirs.iter().peekable();
+        let children = below.peek().is_some();
+        out.push(Folder { path: root.clone(), depth: 0, children });
+        while let Some(dir) = below.next() {
+            out.push(Folder {
+                path: dir.to_string_lossy().into_owned(),
+                depth: depth(dir),
+                children: below.peek().is_some_and(|next| next.starts_with(dir)),
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Volltextsuche über Name, Pfad und Tags; liefert (Pfad, fehlend).
@@ -299,6 +363,24 @@ mod tests {
     use lofty::tag::{Tag, TagType};
 
     #[test]
+    fn rescan_picks_up_changes_and_skips_absent_roots() {
+        let (dir, away) = (temp_dir(), temp_dir());
+        write_wav(&dir.path().join("a.wav"), 44100, 441);
+        write_wav(&away.path().join("x.wav"), 44100, 882);
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        scan_folder(&mut conn, away.path()).unwrap();
+        write_wav(&dir.path().join("b.wav"), 44100, 1323);
+        std::fs::remove_file(dir.path().join("a.wav")).unwrap();
+        drop(away);
+        rescan(&mut conn).unwrap();
+        let missing = |n: &str| -> bool {
+            conn.query_row(&format!("SELECT missing FROM sample WHERE path LIKE '%{n}.wav'"), [], |r| r.get(0)).unwrap()
+        };
+        assert!(missing("a") && !missing("b") && !missing("x"));
+    }
+
+    #[test]
     fn list_batched_delivers_batches_and_stops_on_cancel() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = temp_dir();
@@ -309,17 +391,74 @@ mod tests {
         scan_folder(&mut conn, dir.path()).unwrap();
 
         let mut sizes = Vec::new();
-        list_batched(&conn, "", false, "", None, "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
+        list_batched(&conn, "", false, "", None, "", "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
         assert_eq!(sizes, [2, 1]);
 
         let cancel = AtomicBool::new(false);
         let mut batches = 0;
-        list_batched(&conn, "", false, "", None, "", 1, &cancel, |_| {
+        list_batched(&conn, "", false, "", None, "", "", 1, &cancel, |_| {
             batches += 1;
             cancel.store(true, Ordering::Relaxed);
         })
         .unwrap();
         assert_eq!(batches, 1);
+    }
+
+    #[test]
+    fn folder_filter_matches_the_folder_and_below_but_not_siblings() {
+        let dir = temp_dir();
+        for f in ["drums/kicks/x.wav", "drums/z.wav", "drums2/y.wav"] {
+            let p = dir.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            write_wav(&p, 44100, 441);
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        let drums = dir.path().join("drums").to_string_lossy().into_owned();
+        let names = |query: &str, folder: &str| {
+            let mut out = Vec::new();
+            list_batched(&conn, query, false, "", None, "", folder, 10, &Default::default(), |b| {
+                out.extend(b.into_iter().map(|e| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned()))
+            })
+            .unwrap();
+            out
+        };
+        assert_eq!(names("", &drums), ["x.wav", "z.wav"]);
+        assert_eq!(names("", &format!("{drums}{}", std::path::MAIN_SEPARATOR)), ["x.wav", "z.wav"]);
+        assert_eq!(names("x", &drums), ["x.wav"]);
+        assert_eq!(names("", "").len(), 3);
+    }
+
+    #[test]
+    fn folders_list_parents_first_and_hide_those_without_present_samples() {
+        let dir = temp_dir();
+        let empty = temp_dir();
+        for f in ["a/b/x.wav", "a2/y.wav", "gone/z.wav", "top.wav"] {
+            let p = dir.path().join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            write_wav(&p, 44100, 441);
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        scan_folder(&mut conn, empty.path()).unwrap();
+        // Ein verschachtelter Library-Ordner erscheint selbst und unter seinem Elternordner.
+        scan_folder(&mut conn, &dir.path().join("a")).unwrap();
+        conn.execute("UPDATE sample SET missing = 1 WHERE path LIKE '%z.wav'", []).unwrap();
+
+        let got: Vec<_> = folders(&conn).unwrap().into_iter().map(|f| (PathBuf::from(f.path), f.depth, f.children)).collect();
+        let (root, a) = (dir.path().to_path_buf(), dir.path().join("a"));
+        let mut roots = vec![
+            vec![
+                (root.clone(), 0, true),
+                (a.clone(), 1, true),
+                (a.join("b"), 2, false),
+                (root.join("a2"), 1, false),
+            ],
+            vec![(a.clone(), 0, true), (a.join("b"), 1, false)],
+            vec![(empty.path().to_path_buf(), 0, false)],
+        ];
+        roots.sort_by(|x, y| x[0].0.cmp(&y[0].0));
+        assert_eq!(got, roots.concat());
     }
 
     #[test]

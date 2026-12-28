@@ -1,0 +1,193 @@
+import RusamplCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @Bindable var model: AppModel
+    @FocusState private var searchFocused: Bool
+    @State private var pickingFolder = false
+    @State private var removing: String?
+
+    var body: some View {
+        NavigationSplitView {
+            sidebar.navigationSplitViewColumnWidth(min: 160, ideal: 210, max: 400)
+        } detail: {
+            VStack(spacing: 0) {
+                filterBar
+                if let sample = model.selected {
+                    DetailView(model: model, sample: sample).id(sample.path)
+                }
+                VSplitView {
+                    list.frame(minHeight: 120).background(Theme.contentWash)
+                    if model.kitsOpen { KitView(model: model).frame(minHeight: 160, idealHeight: 260) }
+                }
+                HStack {
+                    Text(model.error ?? model.busy ?? "\(model.samples.count) Sample\(model.samples.count == 1 ? "" : "s")")
+                        .foregroundStyle(model.error == nil ? Color.secondary : Color.red)
+                    Spacer()
+                }
+                .font(.caption)
+                .padding(6)
+            }
+        }
+        .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { model.addFolder(url.path) }
+        }
+        .confirmationDialog(
+            "Library-Ordner „\(removing.map(fileName) ?? "")“ entfernen?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            presenting: removing
+        ) { path in
+            Button("Entfernen", role: .destructive) { model.removeFolder(path) }
+        } message: { _ in
+            Text("Die Dateien bleiben auf der Platte. Samples in Kits, Favoriten und Samples mit eigenen Tags bleiben als „fehlend“ stehen. Alle anderen entfernt rusampl aus der Library, samt manuell gesetzter BPM und Tonart.")
+        }
+        .background {
+            // Unsichtbare Knöpfe tragen die Tastenkürzel.
+            Group {
+                Button("Suchen") { searchFocused = true }.keyboardShortcut("f")
+                Button("Favorit") { if let s = model.selected { model.toggleFavorite(s) } }.keyboardShortcut("d")
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
+        .onExitCommand { model.stop() }
+    }
+
+    private var sidebar: some View {
+        List {
+            Section {
+                navRow("Alle Samples", "waveform", on: !model.favoritesOnly && model.folder == nil) { model.showAll() }
+                navRow("Favoriten", "star", on: model.favoritesOnly) { model.show(folder: model.folder, favorites: true) }
+                navRow("Kits", "square.grid.2x2", on: model.kitsOpen) { model.kitsOpen.toggle() }
+            }
+            Section("Ordner") {
+                OutlineGroup(model.folders, children: \.children) { node in
+                    navRow(fileName(node.id), "folder.fill", color: Theme.folder, on: model.folder == node.id) {
+                        model.show(folder: model.folder == node.id ? nil : node.id, favorites: model.favoritesOnly)
+                    }
+                    .help(node.id)
+                    .contextMenu {
+                        if node.isRoot { Button("Aus der Library entfernen …", role: .destructive) { removing = node.id } }
+                    }
+                    .accessibilityAction(named: "Aus der Library entfernen") { if node.isRoot { removing = node.id } }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading) {
+                Toggle("Auto-Play", isOn: $model.autoPlay)
+                Button("Ordner hinzufügen", systemImage: "folder.badge.plus") { pickingFolder = true }
+                SettingsLink { Label("Einstellungen", systemImage: "gearshape") }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+        }
+    }
+
+    /// Gewählt: ruhige Pille mit kurzem Akzentbalken, wie in rustyfiles.
+    private func navRow(_ title: String, _ icon: String, color: Color = Theme.accent, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: icon).foregroundStyle(color)
+            }
+                .lineLimit(1)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(
+            Capsule().fill(on ? Theme.selection : .clear)
+                .overlay(alignment: .leading) {
+                    if on { Capsule().fill(Theme.accent).frame(width: 3).padding(.vertical, 7) }
+                }
+                .padding(.horizontal, 6))
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private var filterBar: some View {
+        HStack {
+            HStack {
+                Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                TextField("Suchen (Name, Pfad, Tags)", text: $model.query)
+                    .focused($searchFocused)
+                    .onKeyPress(.escape) {
+                        model.stop()
+                        model.query = ""
+                        return .handled
+                    }
+            }
+            .pill()
+            TextField("Tag", text: $model.tag).pill().frame(width: 90)
+            TextField("BPM von", text: $model.bpmMin).pill().frame(width: 90)
+            TextField("bis", text: $model.bpmMax).pill().frame(width: 70)
+            TextField("Tonart", text: $model.key).pill().frame(width: 80)
+        }
+        .padding(8)
+    }
+
+    @ViewBuilder private var list: some View {
+        if model.samples.isEmpty && !model.loading {
+            ContentUnavailableView {
+                Text(model.filtered ? "Nichts gefunden" : "Noch keine Samples")
+            } description: {
+                Text(model.filtered ? "Suche kürzen oder Filter leeren." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
+            } actions: {
+                if !model.filtered { Button("Ordner hinzufügen") { pickingFolder = true } }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Table(of: Sample.self, selection: $model.selection) {
+                TableColumn("") { s in
+                    Button { model.toggleFavorite(s) } label: { Image(systemName: s.favorite ? "star.fill" : "star") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(s.favorite ? "Favorit entfernen" : "Als Favorit markieren")
+                }
+                .width(24)
+                TableColumn("Name") { s in
+                    HStack {
+                        Image(systemName: "music.note").foregroundStyle(Theme.audio).accessibilityHidden(true)
+                        Text(fileName(s.path) + (s.missing ? " (fehlt)" : ""))
+                            .strikethrough(s.missing)
+                            .foregroundStyle(s.missing ? .secondary : .primary)
+                    }
+                    // Zeilenhöhe wie in rustyfiles.
+                    .frame(height: 22)
+                    .help(s.path)
+                }
+                TableColumn("Tags") { s in Text(s.tags.joined(separator: ", ")).foregroundStyle(.secondary) }
+                    .width(ideal: 120)
+                TableColumn("BPM, Tonart") { s in Text(info(s)).foregroundStyle(.secondary) }
+                    .width(ideal: 100)
+                TableColumn("Dauer") { s in
+                    Text(s.durationMs.map { String(format: "%.1f s", Double($0) / 1000) } ?? "").foregroundStyle(.secondary)
+                }
+                .width(60)
+            } rows: {
+                // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
+                ForEach(model.samples) { s in
+                    TableRow(s).itemProvider { s.missing ? nil : NSItemProvider(object: URL(fileURLWithPath: s.path) as NSURL) }
+                }
+            }
+            .alternatingRowBackgrounds(.disabled)
+            .scrollContentBackground(.hidden)
+            .onKeyPress(keys: [.space, .return]) { _ in
+                model.play()
+                return .handled
+            }
+            .onKeyPress(characters: .alphanumerics) { press in
+                press.modifiers.isEmpty && model.tapKey(press.characters) ? .handled : .ignored
+            }
+        }
+    }
+
+    /// Manuell gesetzte Werte tragen einen Stern.
+    private func info(_ s: Sample) -> String {
+        [s.bpm.map { bpmText($0) + (s.bpmManual ? "*" : "") }, s.key.map { $0 + (s.keyManual ? "*" : "") }]
+            .compactMap { $0 }
+            .joined(separator: ", ")
+    }
+}

@@ -1,0 +1,36 @@
+# Baut und testet die Swift-Oberfläche (macos/). macOS-Minuten zählen bei privaten Repos zehnfach, deshalb nur auf
+# Wunsch: „[mac]“ in der letzten Commit-Nachricht eines Pushs (oder von Hand, sobald die Datei auf main liegt).
+name: macOS
+on:
+  push:
+    paths: ["macos/**", "crates/ffi/**", "crates/core/**", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  app:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[mac]')
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: macos/build.sh
+      - run: swift test --package-path macos
+      - name: Screenshot
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/samples/Drums"
+          cp /System/Library/Sounds/*.aiff "$RUNNER_TEMP/samples/Drums/"
+          open -n macos/build/rusampl.app --args -addFolder "$RUNNER_TEMP/samples" -showDetail YES
+          sleep 20
+          screencapture -x screenshot.png
+      - run: ditto -c -k --keepParent macos/build/rusampl.app rusampl-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rusampl-mac
+          path: |
+            rusampl-mac.zip
+            screenshot.png

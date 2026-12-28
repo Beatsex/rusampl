@@ -8,8 +8,12 @@ Desktop-App (Windows und macOS) zum Finden, Vorhören und Weitergeben von Sample
 Eine Audiodatei der Library, identifiziert durch ihren Pfad. Taucht eine neue Datei mit demselben Inhalts-Hash wie ein fehlendes Sample auf, übernimmt sie dessen Favoriten, Tags und Kit-Einträge (Wiedererkennung).
 _Avoid_: Datei, Asset, Sound
 
+**Library-Ordner**:
+Ein Ordner, den der Nutzer in die Library aufgenommen hat; alle Audiodateien darunter sind Samples. Ihn zu entfernen lässt die Dateien auf der Platte.
+_Avoid_: Wurzel, Quelle, Watch-Ordner
+
 **Kit**:
-Eine benannte Sammlung von Samples, nach Kategorien sortiert, zum Weitergeben an andere. Gilt für Drums ebenso wie One-Shots von Instrumenten, FX oder Vocals. Ein exportierter Kit ist ein Ordner mit je einem Unterordner pro Kategorie.
+Eine benannte Sammlung von Samples, nach Kategorien sortiert, zum Weitergeben an andere. Gilt für Drums ebenso wie One-Shots von Instrumenten, FX oder Vocals. Ein exportierter Kit ist ein Ordner mit je einem Unterordner pro Kategorie. Ein optionales Cover-Bild liegt im Export als `cover.<Endung>` daneben.
 _Avoid_: Soundkit, Drum-Kit, Pack
 
 **Kit-Eintrag**:

@@ -4,8 +4,12 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] Abfrage startet erst nach der Debounce-Zeit
-- [ ] Neuer Tastendruck bricht die laufende Abfrage ab
+- [x] Abfrage startet erst nach der Debounce-Zeit
+- [x] Neuer Tastendruck bricht die laufende Abfrage ab
 - [ ] UI bleibt bei schnellem Tippen flüssig
+
+## Comments
+
+2026-12-27: Im Code geprüft (`Root::load`, `list_batched` mit Abbruch-Flag). Offen: Flüssigkeit beim schnellen Tippen am Gerät prüfen.

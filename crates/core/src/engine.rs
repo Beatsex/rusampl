@@ -114,7 +114,9 @@ pub fn load(path: &Path, rate: u32) -> Result<Vec<f32>, String> {
 
 /// Wie `load`; liefert `None`, sobald `stop` (je Paket gefragt) wahr wird.
 fn load_until(path: &Path, rate: u32, stop: &mut dyn FnMut() -> bool) -> Result<Option<Vec<f32>>, String> {
-    Ok(decode_until(path, stop)?.map(|(stereo, src_rate)| resample(&stereo, src_rate, rate)))
+    let data = decode_until(path, stop)?.map(|(stereo, src_rate)| resample(&stereo, src_rate, rate));
+    // Noch einmal fragen: eine Auswahl während des letzten Pakets oder des Resamplens gilt auch.
+    Ok(data.filter(|_| !stop()))
 }
 
 /// Dekodiert `path` zu interleaved Stereo in der Samplerate der Datei (für den Export).
@@ -179,14 +181,39 @@ fn decode_until(path: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Option<(V
 }
 
 /// Wellenform-Peaks: `buckets` Maxima des Betrags (0..=1) über die ganze Datei, für den Canvas.
-// shortcut: dekodiert die ganze Datei bei jedem Aufruf (kein Cache), bei Bedarf Peaks in der DB ablegen.
 pub fn peaks(path: &Path, buckets: usize) -> Result<Vec<f32>, String> {
-    let data = load(path, 44100)?;
+    Ok(band_peaks(path, buckets)?.into_iter().map(|p| p[0]).collect())
+}
+
+/// Wie `peaks`, dazu je Bucket die Maxima der Bänder: [gesamt, Bässe < 250 Hz, Mitten, Höhen > 4 kHz].
+// shortcut: dekodiert die ganze Datei bei jedem Aufruf (kein Cache), bei Bedarf Peaks in der DB ablegen.
+// shortcut: Bänder aus zwei einpoligen Filtern (12 dB/Okt.) auf der Monosumme; reicht zum Einfärben.
+pub fn band_peaks(path: &Path, buckets: usize) -> Result<Vec<[f32; 4]>, String> {
+    const RATE: u32 = 44100;
+    let data = load(path, RATE)?;
     let frames = data.len() / 2;
-    let mut out = vec![0.0f32; buckets];
+    let coef = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / RATE as f32).exp();
+    let (low, high) = (coef(250.0), coef(4000.0));
+    let lp = |state: &mut f32, a: f32, x: f32| {
+        *state += a * (x - *state);
+        *state
+    };
+    let mut z = [0.0f32; 8];
+    let mut out = vec![[0.0f32; 4]; buckets];
     for (i, f) in data.chunks_exact(2).enumerate() {
-        let b = i * buckets / frames;
-        out[b] = out[b].max(f[0].abs()).max(f[1].abs()).min(1.0);
+        let x = (f[0] + f[1]) / 2.0;
+        let bass = lp(&mut z[0], low, x);
+        let bass = lp(&mut z[1], low, bass);
+        let below = lp(&mut z[2], high, x);
+        let below = lp(&mut z[3], high, below);
+        let mid = below - lp(&mut z[4], low, below);
+        let mid = mid - lp(&mut z[5], low, mid);
+        let treble = x - lp(&mut z[6], high, x);
+        let treble = treble - lp(&mut z[7], high, treble);
+        let o = &mut out[i * buckets / frames];
+        for (v, s) in o.iter_mut().zip([f[0].abs().max(f[1].abs()), bass.abs(), mid.abs(), treble.abs()]) {
+            *v = v.max(s).min(1.0);
+        }
     }
     Ok(out)
 }
@@ -398,6 +425,26 @@ mod tests {
         write_wav(&p, 44100, 441);
         assert!(load_until(&p, 44100, &mut || true).unwrap().is_none());
         assert!(load_until(&p, 44100, &mut || false).unwrap().is_some());
+    }
+
+    #[test]
+    fn result_superseded_after_the_last_packet_is_discarded() {
+        let dir = temp_dir();
+        let p = dir.path().join("a.wav");
+        write_wav(&p, 44100, 441);
+        let mut calls = 0;
+        load_until(&p, 44100, &mut || {
+            calls += 1;
+            false
+        })
+        .unwrap();
+        // Erst die letzte Frage, nach dem Dekodieren, meldet die neue Auswahl.
+        let mut n = 0;
+        let got = load_until(&p, 44100, &mut || {
+            n += 1;
+            n == calls
+        });
+        assert!(got.unwrap().is_none());
     }
     use crate::testutil::{temp_dir, write_wav};
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -690,6 +737,24 @@ mod tests {
         assert!(pk.iter().all(|v| (0.0..=1.0).contains(v)));
         assert!(pk.iter().any(|v| *v > 0.1));
         assert!(peaks(&dir.path().join("fehlt.wav"), 50).is_err());
+    }
+
+    #[test]
+    fn bands_follow_the_frequency() {
+        let dir = temp_dir();
+        for (hz, band) in [(60.0, 1), (1000.0, 2), (12000.0, 3)] {
+            let p = dir.path().join(format!("{band}.wav"));
+            let spec = hound::WavSpec { channels: 1, sample_rate: 44100, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+            let mut w = hound::WavWriter::create(&p, spec).unwrap();
+            for i in 0..4410 {
+                let v = (std::f32::consts::TAU * hz * i as f32 / 44100.0).sin();
+                w.write_sample((v * 16000.0) as i16).unwrap();
+            }
+            w.finalize().unwrap();
+            // Das Einschwingen der Filter im ersten Bucket zählt nicht.
+            let got = band_peaks(&p, 10).unwrap()[5];
+            assert!((1..4).all(|b| b == band || got[b] * 2.0 < got[band]), "{hz} Hz: {got:?}");
+        }
     }
 
     #[test]

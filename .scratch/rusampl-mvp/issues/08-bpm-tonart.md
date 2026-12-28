@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Erkennung läuft in einem Hintergrund-Thread mit niedriger Priorität und blockiert UI und Audio nicht
 - [x] Kurze One-Shots werden übersprungen

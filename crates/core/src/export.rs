@@ -177,6 +177,15 @@ pub fn export_kit(conn: &Connection, kit_id: i64, dest: &Path, opts: &Options) -
     let mut report = Report { folder: folder.clone(), ..Default::default() };
     let mut numbers: HashMap<String, usize> = HashMap::new();
 
+    if let Some(cover) = kit::cover(conn, kit_id).map_err(db)? {
+        let ext = Path::new(&cover).extension().map_or_else(String::new, |x| x.to_string_lossy().to_lowercase());
+        let out = unique(&folder, "cover", &ext, &mut used);
+        match std::fs::copy(&cover, &out) {
+            Ok(_) => report.written.push(out),
+            Err(e) => report.skipped.push((cover, e.to_string())),
+        }
+    }
+
     for e in &entries {
         let n = numbers.entry(e.category.to_lowercase()).or_default();
         *n += 1;
@@ -268,6 +277,27 @@ mod tests {
         let mut v: Vec<String> = r.written.iter().map(|p| p.strip_prefix(&r.folder).unwrap().to_string_lossy().replace('\\', "/")).collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn cover_is_copied_into_the_kit_folder_and_a_lost_one_is_reported() {
+        let r = rig();
+        let img = r.dir.path().join("Mein Bild.JPG");
+        std::fs::write(&img, b"bild").unwrap();
+        let path = img.to_string_lossy().into_owned();
+        assert!(set_cover(&r.conn, r.kit, Some(&r.p("kick.wav"))).is_err());
+        set_cover(&r.conn, r.kit, Some(&path)).unwrap();
+        assert_eq!(cover(&r.conn, r.kit).unwrap().as_deref(), Some(path.as_str()));
+        let rep = r.export(Format::Wav16, false);
+        assert_eq!(std::fs::read(rep.folder.join("cover.jpg")).unwrap(), b"bild");
+
+        std::fs::remove_file(&img).unwrap();
+        let rep = r.export(Format::Wav16, false);
+        assert!(!rep.folder.join("cover.jpg").exists());
+        assert_eq!(rep.skipped[0].0, path);
+
+        set_cover(&r.conn, r.kit, None).unwrap();
+        assert!(r.export(Format::Wav16, false).skipped.is_empty());
     }
 
     #[test]

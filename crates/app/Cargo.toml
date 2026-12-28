@@ -12,3 +12,8 @@ futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 rusampl-core = { path = "../core" }
+
+# HyperGlass aus rustyfiles (ADR 0003), nur Windows.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "37bb90a44b6aaa218dcb6d42a36fc2ae05058bce" }

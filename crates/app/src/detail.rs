@@ -8,17 +8,19 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
     canvas, div, fill, point, prelude::*, px, rgb, rgba, size, Bounds, Context, Div, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Task, Window,
+    KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, Task, Window,
 };
 use rusampl_core::engine::{self, Trim};
 use rusampl_core::{analysis, mark};
 
-use crate::{bpm_text, button, file_name, Field, Root, ACC, CARD, DIM, INK, LINE};
+use crate::layout::Pane;
+use crate::glass;
+use crate::{tabbable, bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
-/// Jeder Eintrag ist rund 4 KB groß: höchstens etwa 2 MB.
-const CACHE_LEN: usize = 500;
+/// Obergrenze für die Peaks im Cache (ein Eintrag ist rund 16 KB groß).
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
 pub const GAIN_MIN: f32 = -24.0;
 pub const GAIN_MAX: f32 = 12.0;
 /// So lange wartet der Playhead auf den Start eines gerade dekodierten Samples.
@@ -35,10 +37,10 @@ pub fn gain_to_db(gain: f32) -> f32 {
 
 /// Zuletzt benutzte Wellenformen, neueste vorn; Schlüssel Pfad + Änderungszeit.
 #[derive(Default)]
-pub struct Cache(VecDeque<(String, SystemTime, Arc<Vec<f32>>)>);
+pub struct Cache(VecDeque<(String, SystemTime, Arc<Vec<[f32; 4]>>)>);
 
 impl Cache {
-    fn get(&mut self, path: &str, mtime: SystemTime) -> Option<Arc<Vec<f32>>> {
+    fn get(&mut self, path: &str, mtime: SystemTime) -> Option<Arc<Vec<[f32; 4]>>> {
         let ix = self.0.iter().position(|(p, t, _)| p == path && *t == mtime)?;
         let hit = self.0.remove(ix)?;
         let peaks = hit.2.clone();
@@ -46,10 +48,16 @@ impl Cache {
         Some(peaks)
     }
 
-    fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<f32>>) {
+    fn put(&mut self, path: String, mtime: SystemTime, peaks: Arc<Vec<[f32; 4]>>) {
         self.0.retain(|(p, _, _)| *p != path);
         self.0.push_front((path, mtime, peaks));
-        self.0.truncate(CACHE_LEN);
+        let mut bytes = 0;
+        let keep = self.0.iter().take_while(|(_, _, p)| {
+            bytes += std::mem::size_of_val(p.as_slice());
+            bytes <= CACHE_BYTES
+        });
+        let len = keep.count();
+        self.0.truncate(len);
     }
 }
 
@@ -61,7 +69,7 @@ enum Drag {
 }
 
 pub struct Detail {
-    peaks: Arc<Vec<f32>>,
+    peaks: Arc<Vec<[f32; 4]>>,
     cache: Arc<Mutex<Cache>>,
     task: Option<Task<()>>,
     /// Trim (Anteil der Datei) und Gain gelten nur für das Vorhören; die Datei bleibt unverändert.
@@ -92,14 +100,42 @@ impl Default for Detail {
     }
 }
 
-fn load_peaks(path: &str, cache: &Mutex<Cache>) -> Option<Arc<Vec<f32>>> {
+fn load_peaks(path: &str, cache: &Mutex<Cache>) -> Option<Arc<Vec<[f32; 4]>>> {
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
     if let Some(hit) = cache.lock().ok()?.get(path, mtime) {
         return Some(hit);
     }
-    let peaks = Arc::new(engine::peaks(&PathBuf::from(path), BUCKETS).ok()?);
+    let peaks = Arc::new(engine::band_peaks(&PathBuf::from(path), BUCKETS).ok()?);
     cache.lock().ok()?.put(path.to_string(), mtime, peaks.clone());
     Some(peaks)
+}
+
+/// Bässe rot, Mitten grün, Höhen blau, wie die RGB-Wellenform von DJ-Programmen; das stärkste Band leuchtet voll.
+fn band_color(&[_, low, mid, high]: &[f32; 4]) -> u32 {
+    let top = low.max(mid).max(high).max(f32::EPSILON);
+    // Sockel, damit reines Blau auf dem dunklen Grund noch lesbar ist.
+    let channel = |v: f32| (64. + 191. * v / top) as u32;
+    channel(low) << 16 | channel(mid) << 8 | channel(high)
+}
+
+/// Gain per Pfeiltaste in halben dB.
+fn nudge_gain(db: f32, key: &str) -> Option<f32> {
+    let step = match key {
+        "left" | "down" => -0.5,
+        "right" | "up" => 0.5,
+        _ => return None,
+    };
+    Some((db + step).clamp(GAIN_MIN, GAIN_MAX))
+}
+
+/// Trim per Pfeiltaste in 1-%-Schritten: ohne Umschalt der Anfang, mit Umschalt das Ende.
+fn nudge_trim((start, end): (f32, f32), key: &str, shift: bool) -> Option<(f32, f32)> {
+    let step = match key {
+        "left" => -0.01,
+        "right" => 0.01,
+        _ => return None,
+    };
+    Some(if shift { (start, (end + step).clamp(start, 1.0)) } else { ((start + step).clamp(0.0, end), end) })
 }
 
 fn fraction(x: Pixels, bounds: Bounds<Pixels>) -> f32 {
@@ -144,6 +180,11 @@ impl Root {
     pub fn show_detail(&mut self, cx: &mut Context<Self>) {
         self.clear_detail();
         self.fill_fields();
+        self.load_wave(cx);
+    }
+
+    /// Holt die Wellenform der Auswahl; Trim und Gain bleiben, eine geänderte Datei ersetzt das alte Bild.
+    pub fn load_wave(&mut self, cx: &mut Context<Self>) {
         let Some(e) = self.entry().filter(|e| !e.missing) else { return };
         let (path, cache) = (e.path.clone(), self.detail.cache.clone());
         // Der ersetzte Task wird verworfen: beim Durchlaufen wird nur das letzte Sample berechnet.
@@ -199,6 +240,28 @@ impl Root {
         }
     }
 
+    fn gain_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(db) = nudge_gain(self.detail.gain_db, &e.keystroke.key) else { return };
+        self.detail.gain_db = db;
+        self.replay(cx);
+    }
+
+    fn trim_key(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let trim = (self.detail.start, self.detail.end);
+        let Some(trim) = nudge_trim(trim, &e.keystroke.key, e.keystroke.modifiers.shift) else { return };
+        (self.detail.start, self.detail.end) = trim;
+        self.replay(cx);
+    }
+
+    /// Wie beim Loslassen der Maus: der neue Ausschnitt klingt.
+    fn replay(&mut self, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        if self.auto {
+            self.play_selected();
+        }
+        cx.notify();
+    }
+
     /// Hängt am ganzen Fenster, damit das Ziehen auch außerhalb der Spalte weiterläuft.
     pub fn drag_move(&mut self, e: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.detail.drag.is_some() && e.pressed_button == Some(MouseButton::Left) {
@@ -239,15 +302,21 @@ impl Root {
         let wave = canvas(
             move |bounds, _, _| wave_bounds.set(bounds),
             move |b, _, window, _| {
+                // Die Linse deckt die ganze Fläche samt Innenabstand.
+                glass::lens(window, Some(b.dilate(px(8.))));
                 let (w, h) = (b.size.width, b.size.height);
                 let bar = |x: Pixels, y: Pixels, bw: Pixels, bh: Pixels| Bounds::new(point(b.origin.x + x, b.origin.y + y), size(bw, bh));
+                // Platzhalter, bis die Wellenform berechnet ist.
+                if peaks.is_empty() {
+                    window.paint_quad(fill(bar(px(0.), h / 2., w, px(1.)), rgb(LINE)));
+                }
                 let step = w / peaks.len().max(1) as f32;
                 for (i, p) in peaks.iter().enumerate() {
-                    let ph = (h * *p).max(px(1.));
-                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(ACC)));
+                    let ph = (h * p[0]).max(px(1.));
+                    window.paint_quad(fill(bar(step * i as f32, (h - ph) / 2., step.max(px(1.)), ph), rgb(band_color(p))));
                 }
-                window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba(0x262626d0)));
-                window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba(0x262626d0)));
+                window.paint_quad(fill(bar(px(0.), px(0.), w * start, h), rgba((FIELD << 8) | 0xd0)));
+                window.paint_quad(fill(bar(w * end, px(0.), w * (1. - end), h), rgba((FIELD << 8) | 0xd0)));
                 // Trim-Griffe mit Fähnchen oben, damit sie greifbar aussehen.
                 window.paint_quad(fill(bar(w * start, px(0.), px(2.), h), rgb(INK)));
                 window.paint_quad(fill(bar(w * start, px(0.), px(9.), px(9.)), rgb(INK)));
@@ -273,7 +342,8 @@ impl Root {
         )
         .size_full();
 
-        let wave_area = div().h(px(112.)).p_2().rounded_lg().bg(rgb(CARD)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
+        let glass = glass::running(window);
+        let wave_area = div().h(px(self.pane(Pane::Wave, window))).flex_none().p_2().rounded_lg().bg(glass::surface(FIELD, glass, 0)).border_1().border_color(rgb(LINE)).child(wave).on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 if this.selected.is_none() {
@@ -287,7 +357,15 @@ impl Root {
                 cx.notify();
             }),
         );
-        let gain_track = div().w_full().h(px(16.)).cursor_pointer().child(slider).on_mouse_down(
+        let trim_label = format!("Trim: Anfang {:.0} %, Ende {:.0} % (Pfeile, mit Umschalt das Ende)", start * 100., end * 100.);
+        let wave_area = tabbable(wave_area.id("wave"), Role::Slider, trim_label).on_key_down(cx.listener(Self::trim_key));
+        let gain_track = div().id("gain").w_full().h(px(18.)).border_1().border_color(rgba(0)).rounded_md().cursor_pointer().child(slider);
+        let gain_track = tabbable(gain_track, Role::Slider, "Gain in dB")
+            .aria_numeric_value(gain as f64)
+            .aria_min_numeric_value(GAIN_MIN as f64)
+            .aria_max_numeric_value(GAIN_MAX as f64)
+            .on_key_down(cx.listener(Self::gain_key))
+            .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 this.detail.drag = Some(Drag::Gain);
@@ -302,7 +380,8 @@ impl Root {
             .into_iter()
             .map(|tag| {
                 let path = path.clone();
-                button(format!("tag-{tag}"), format!("{tag}  ×"), false, cx, move |this, _, cx| {
+                let tag_name = tag.clone();
+                button(format!("tag-{tag}"), tag.clone(), false, cx, move |this, _, cx| {
                     let (path, tag) = (path.clone(), tag.clone());
                     this.db(
                         cx,
@@ -310,6 +389,8 @@ impl Root {
                         |this, _, cx| this.load(Duration::ZERO, true, cx),
                     );
                 })
+                .child(icon("close", DIM))
+                .aria_label(format!("Tag {tag_name} entfernen"))
             })
             .collect();
         let title = div()
@@ -330,7 +411,8 @@ impl Root {
             .children(chips)
             .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
             .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
-        Some(div().flex_none().px_3().pb_2().gap_2().flex().flex_col().child(title).child(wave_area).child(marks))
+        let handle = self.divider(Pane::Wave, cx);
+        Some(div().flex_none().px_3().gap_2().flex().flex_col().child(title).child(wave_area).child(marks).child(handle))
     }
 }
 
@@ -345,11 +427,24 @@ mod tests {
         c.put("a".into(), t, Arc::default());
         assert!(c.get("a", t).is_some());
         assert!(c.get("a", t + Duration::from_secs(1)).is_none());
-        for i in 0..CACHE_LEN + 5 {
-            c.put(i.to_string(), t, Arc::default());
+        let entry = Arc::new(vec![[0.0f32; 4]; BUCKETS]);
+        let fits = CACHE_BYTES / std::mem::size_of_val(entry.as_slice());
+        for i in 0..fits + 5 {
+            c.put(i.to_string(), t, entry.clone());
         }
-        assert_eq!(c.0.len(), CACHE_LEN);
+        assert_eq!(c.0.len(), fits);
         assert!(c.get("a", t).is_none());
+    }
+
+    #[test]
+    fn arrow_keys_move_gain_and_trim_within_bounds() {
+        assert_eq!(nudge_gain(0.0, "right"), Some(0.5));
+        assert_eq!(nudge_gain(GAIN_MIN, "left"), Some(GAIN_MIN));
+        assert_eq!(nudge_gain(0.0, "a"), None);
+        assert_eq!(nudge_trim((0.0, 1.0), "left", false), Some((0.0, 1.0)));
+        assert_eq!(nudge_trim((0.5, 0.5), "right", false), Some((0.5, 0.5)));
+        assert_eq!(nudge_trim((0.0, 0.5), "right", true), Some((0.0, 0.51)));
+        assert_eq!(nudge_trim((0.0, 1.0), "enter", false), None);
     }
 
     #[test]

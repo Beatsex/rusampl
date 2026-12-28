@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [x] Engine-Render-Funktion ist ohne Audio-Gerät testbar (Wiedergabe, Stop, Abbruch durch neues Sample)
 - [x] Allokator-Wächter-Test schlägt bei Allokation im Callback fehl

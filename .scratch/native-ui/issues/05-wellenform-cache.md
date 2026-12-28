@@ -4,8 +4,12 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Platzhalter erscheint sofort
-- [ ] Geänderte Datei (mtime) erzeugt neue Wellenform
-- [ ] Cache bleibt unter dem Byte-Budget (Test)
+- [x] Platzhalter erscheint sofort
+- [x] Geänderte Datei (mtime) erzeugt neue Wellenform
+- [x] Cache bleibt unter dem Byte-Budget (Test)
+
+## Comments
+
+2026-12-27: Platzhalter-Linie, Budget 8 MB, Wellenform der Auswahl wird nach dem Neuladen der Überwachung aktualisiert. Nicht am Bildschirm geprüft.
