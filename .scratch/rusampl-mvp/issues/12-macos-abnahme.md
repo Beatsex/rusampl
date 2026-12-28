@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-- [ ] Build läuft unter macOS
+- [x] Build läuft unter macOS
 - [ ] Audio-Device-Freigabe nach Inaktivität funktioniert
 - [ ] Datei-Drag in eine DAW funktioniert
 - [x] Dateinamen-Bereinigung gilt für beide Systeme
