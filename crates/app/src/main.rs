@@ -40,8 +40,9 @@ pub const LINE: u32 = 0x2c2c2c;
 pub const INK: u32 = 0xf0f0f0;
 pub const DIM: u32 = 0xb0b0b0;
 pub const FAINT: u32 = 0x808080;
-pub const ACC: u32 = 0xbba6e6;
-pub const ACC_TEXT: u32 = 0x1b1426;
+// Vics Akzentfarbe aus rustyfiles.
+pub const ACC: u32 = 0x8764b8;
+pub const ACC_TEXT: u32 = 0xffffff;
 pub const BAD: u32 = 0xff99a4;
 pub const HOVER: u32 = 0xffffff0f;
 pub const SELECT: u32 = 0xffffff16;
@@ -902,7 +903,8 @@ fn columns(name: String, tags: String, info: String, secs: String) -> [Div; 4] {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let glass = glass::running(window);
+        let glass = glass::running(window, self.settings.glass.on);
+        let (window_wash, panel_wash) = self.settings.glass.washes();
         let count = self.rows.entries.len();
         let status = self.error.clone().unwrap_or_else(|| format!("{count} Sample{}", if count == 1 { "" } else { "s" }));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
@@ -974,7 +976,7 @@ impl Render for Root {
             .flex_col()
             .overflow_hidden()
             .rounded_lg()
-            .bg(glass::surface(PANEL, glass, 0x59))
+            .bg(glass::surface(PANEL, glass, panel_wash))
             .border_1()
             .border_color(rgb(LINE))
             .child(div().h_3())
@@ -1019,7 +1021,7 @@ impl Render for Root {
             .flex()
             .flex_col()
             .text_size(px(13.))
-            .bg(glass::surface(BG, glass, 0x40))
+            .bg(glass::surface(BG, glass, window_wash))
             .text_color(rgb(INK))
             .when(CUSTOM_TITLEBAR, |d| d.child(titlebar(window.is_maximized())))
             .child(
