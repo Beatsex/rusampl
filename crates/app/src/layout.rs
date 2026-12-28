@@ -12,9 +12,8 @@ pub enum Pane {
     Kits,
 }
 
-// shortcut: Größen gelten bis zum Beenden; in `setting` speichern, wenn sie den Neustart überleben sollen.
 pub struct Layout {
-    sizes: [f32; 3],
+    pub sizes: [f32; 3],
     /// Laufendes Ziehen: Bereich, Mausposition und Größe beim Anfassen.
     drag: Option<(Pane, (f32, f32), f32)>,
 }
@@ -84,6 +83,7 @@ impl Root {
         let Some((pane, from, start)) = self.layout.drag else { return };
         if e.pressed_button != Some(MouseButton::Left) {
             self.layout.drag = None;
+            self.save_settings(cx);
             return;
         }
         let delta = (f32::from(e.position.x) - from.0, f32::from(e.position.y) - from.1);
@@ -91,8 +91,10 @@ impl Root {
         cx.notify();
     }
 
-    pub fn resize_end(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.layout.drag = None;
+    pub fn resize_end(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.drag.take().is_some() {
+            self.save_settings(cx);
+        }
     }
 }
 

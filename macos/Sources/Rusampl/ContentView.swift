@@ -78,6 +78,7 @@ struct ContentView: View {
             VStack(alignment: .leading) {
                 Toggle("Auto-Play", isOn: $model.autoPlay)
                 Button("Ordner hinzufügen", systemImage: "folder.badge.plus") { pickingFolder = true }
+                SettingsLink { Label("Einstellungen", systemImage: "gearshape") }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)

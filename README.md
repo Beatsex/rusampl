@@ -16,6 +16,10 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
 - Start, Ende und Gain einstellen
 
+**Einstellungen**
+- Auto-Play, Export-Zielordner, Format, Normalisieren und die globale Namensvorlage bleiben nach dem Neustart erhalten (Windows: „Einstellungen" in der Seitenleiste, Mac: `Cmd` + `,`)
+- Unter Windows merkt sich die App auch die gezogenen Bereichsgrößen
+
 **Kits**
 - Samples nach Kategorien sammeln, dasselbe Sample mit eigenem Trim und Gain je Kit
 - Als Pads mit der Tastatur spielen

@@ -295,6 +295,12 @@ impl Library {
     }
 
     /// `kit` None: die globale Namensvorlage.
+    pub fn setting(&self, key: String) -> Result<Option<String>> {
+        Ok(db::setting(&self.open()?, &key)?)
+    }
+    pub fn set_setting(&self, key: String, value: String) -> Result<()> {
+        Ok(db::set_setting(&self.open()?, &key, &value)?)
+    }
     pub fn template(&self, kit: Option<i64>) -> Result<Option<String>> {
         Ok(export::template(&self.open()?, kit)?)
     }

@@ -5,6 +5,10 @@ extension Sample: Identifiable { public var id: String { path } }
 extension Kit: Identifiable {}
 extension Pad: Identifiable {}
 
+public let exportFormats: [(String, ExportFormat)] = [
+    ("WAV 24", .wav24), ("WAV 16", .wav16), ("WAV 32f", .wav32f), ("FLAC", .flac), ("Original", .original),
+]
+
 private final class Listener: ChangeListener {
     let action: @Sendable () -> Void
     init(_ action: @escaping @Sendable () -> Void) { self.action = action }
@@ -23,7 +27,11 @@ public final class AppModel {
     public var key = "" { didSet { if key != oldValue { reload(debounce: true) } } }
     public private(set) var favoritesOnly = false
     public private(set) var folder: String?
-    public var autoPlay = true
+    public var autoPlay = true { didSet { if autoPlay != oldValue { save("auto_play", autoPlay ? "1" : "0") } } }
+    public var exportDest = "" { didSet { if exportDest != oldValue { save("export_dest", exportDest) } } }
+    /// Beschriftung aus `exportFormats`; dieselbe wie in der Windows-App.
+    public var exportFormat = exportFormats[0].0 { didSet { if exportFormat != oldValue { save("export_format", exportFormat) } } }
+    public var normalize = false { didSet { if normalize != oldValue { save("export_normalize", normalize ? "1" : "0") } } }
 
     public private(set) var samples: [Sample] = []
     public private(set) var loading = true
@@ -63,6 +71,7 @@ public final class AppModel {
     }
 
     public func start() {
+        loadSettings()
         reload()
         loadFolders()
         startWatching()
@@ -90,6 +99,26 @@ public final class AppModel {
     private func write(_ job: @escaping @Sendable (Library) throws -> Void) {
         error = nil
         run(on: writes, job) { model, _ in model.reload() }
+    }
+
+    // MARK: Einstellungen
+
+    private func loadSettings() {
+        run(on: writes, { lib in
+            (auto: try lib.setting(key: "auto_play"), dest: try lib.setting(key: "export_dest"),
+             format: try lib.setting(key: "export_format"), normalize: try lib.setting(key: "export_normalize"),
+             template: try lib.template(kit: nil))
+        }) { model, s in
+            model.autoPlay = s.auto != "0"
+            model.exportDest = s.dest ?? ""
+            model.exportFormat = exportFormats.first { $0.0 == s.format }?.0 ?? exportFormats[0].0
+            model.normalize = s.normalize == "1"
+            model.globalTemplate = s.template ?? ""
+        }
+    }
+
+    private func save(_ key: String, _ value: String) {
+        run(on: writes, { try $0.setSetting(key: key, value: value) }) { _, _ in }
     }
 
     // MARK: Liste und Ordner
@@ -334,8 +363,10 @@ public final class AppModel {
         return true
     }
 
-    public func export(to dest: String, format: ExportFormat, normalize: Bool) {
+    public func export() {
         guard let kit else { error = "Kit wählen"; return }
+        let (dest, normalize) = (exportDest, normalize)
+        let format = exportFormats.first { $0.0 == exportFormat }?.1 ?? .wav24
         guard !dest.isEmpty else { error = "Zielordner fehlt"; return }
         let (own, global) = (template, globalTemplate)
         exportResult = "Exportiere …"
@@ -356,6 +387,12 @@ public final class AppModel {
                 model.error = e.localizedDescription
             }
         }
+    }
+
+    /// Nur die globale Vorlage; die Kit-Vorlage gehört der Kit-Ansicht.
+    public func saveGlobalTemplate() {
+        let global = globalTemplate
+        run(on: writes, { try $0.setTemplate(kit: nil, template: global) }) { _, _ in }
     }
 
     public func saveTemplates() {
