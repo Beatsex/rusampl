@@ -39,6 +39,7 @@ struct KitView: View {
                 if let folder = model.exportFolder {
                     Text(model.exportResult).foregroundStyle(.secondary)
                         .onDrag { NSItemProvider(object: URL(fileURLWithPath: folder, isDirectory: true) as NSURL) }
+                        .help("Ordner in die DAW ziehen")
                 } else if !model.exportResult.isEmpty {
                     Text(model.exportResult).foregroundStyle(.secondary)
                 }
