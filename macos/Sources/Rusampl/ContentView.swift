@@ -38,7 +38,7 @@ struct ContentView: View {
                 }
                 VSplitView {
                     list.frame(minHeight: 120).background(Theme.contentWash)
-                    if model.kitsOpen && !model.mini { KitView(model: model).frame(minHeight: 160, idealHeight: 260) }
+                    if model.kitsOpen && !model.mini { KitView(model: model).frame(minHeight: 140, idealHeight: 200) }
                 }
                 HStack {
                     Text(model.error ?? model.busy ?? "\(model.samples.count) Sample\(model.samples.count == 1 ? "" : "s")")
@@ -49,6 +49,8 @@ struct ContentView: View {
                 .padding(6)
             }
         }
+        // Der Fenstertitel steht schon im Dock und im Menü.
+        .toolbar(removing: .title)
         .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { model.addFolder(url.path) }
         }
@@ -79,7 +81,7 @@ struct ContentView: View {
                 navRow("Alle Samples", "waveform", on: !model.favoritesOnly && !model.duplicatesOnly && model.similarTo == nil && model.folder == nil) { model.showAll() }
                 navRow("Favoriten", "star", on: model.favoritesOnly) { model.show(folder: model.folder, favorites: true) }
                 navRow("Doppelte", "doc.on.doc", on: model.duplicatesOnly) { model.showDuplicates() }
-                navRow("Kits", "square.grid.2x2", on: model.kitsOpen) { model.kitsOpen.toggle() }
+                navRow("Kits", "square.grid.2x2", on: false, open: model.kitsOpen) { model.kitsOpen.toggle() }
             }
             Section("Ordner") {
                 OutlineGroup(model.folders, children: \.children) { node in
@@ -96,7 +98,7 @@ struct ContentView: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(alignment: .leading) {
-                Toggle("Auto-Play", isOn: $model.autoPlay)
+                Toggle("Auto-Play", isOn: $model.autoPlay).tint(Theme.accentFill)
                 Button("Ordner hinzufügen", systemImage: "folder.badge.plus") { pickingFolder = true }
                 SettingsLink { Label("Einstellungen", systemImage: "gearshape") }
             }
@@ -106,10 +108,10 @@ struct ContentView: View {
     }
 
     /// Gewählt: ruhige Pille mit kurzem Akzentbalken, wie in rustyfiles.
-    private func navRow(_ title: String, _ icon: String, color: Color = Theme.accent, on: Bool, action: @escaping () -> Void) -> some View {
+    private func navRow(_ title: String, _ icon: String, color: Color = Theme.accent, on: Bool, open: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label {
-                Text(title)
+                Text(title).foregroundStyle(open ? Theme.accent : Color.primary)
             } icon: {
                 Image(systemName: icon).foregroundStyle(color)
             }
@@ -125,7 +127,7 @@ struct ContentView: View {
                     if on { Capsule().fill(Theme.accent).frame(width: 3).padding(.vertical, 7) }
                 }
                 .padding(.horizontal, 6))
-        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityAddTraits(on || open ? .isSelected : [])
     }
 
     private var filterBar: some View {

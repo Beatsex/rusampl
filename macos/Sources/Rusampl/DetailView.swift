@@ -39,33 +39,42 @@ struct DetailView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
             HStack {
                 if !model.mini {
-                    TextField("BPM ⏎", text: $bpm).frame(width: 80).onSubmit { model.setBpm(bpm) }
-                    TextField("Tonart ⏎", text: $key).frame(width: 80).onSubmit { model.setKey(key) }
+                    field("BPM", $bpm, width: 70) { model.setBpm(bpm) }
+                    field("Tonart", $key, width: 70) { model.setKey(key) }
                     ForEach(sample.tags, id: \.self) { tag in
                         Button { model.removeTag(tag) } label: { Label(tag, systemImage: "xmark") }
                             .accessibilityLabel("Tag \(tag) entfernen")
                     }
-                    TextField("Neuer Tag ⏎", text: $newTag).frame(width: 120).onSubmit {
+                    TextField("+ Tag", text: $newTag).pill().frame(width: 100).onSubmit {
                         model.addTag(newTag)
                         newTag = ""
                     }
+                    .accessibilityLabel("Neuer Tag")
+                    Divider().frame(height: 18)
                 }
                 // Vorhören wie im eigenen Track; leer: wie die Datei.
                 Text("Mein Track:").foregroundStyle(.secondary)
-                TextField("BPM ⏎", text: $model.trackBpm).frame(width: 70).onSubmit { model.play() }
-                TextField("Tonart ⏎", text: $model.trackKey).frame(width: 70).onSubmit { model.play() }
+                field("BPM", $model.trackBpm, width: 60) { model.play() }
+                field("Tonart", $model.trackKey, width: 60) { model.play() }
                 if !sample.fileTags.isEmpty && !model.mini {
                     Text("Datei: \(sample.fileTags)").italic().foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
             }
-            .textFieldStyle(.roundedBorder)
         }
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
         // Nach dem Neuladen (auch nach der Erkennung) zeigen die Felder den gespeicherten Stand.
         .onChange(of: sample.bpm, initial: true) { bpm = sample.bpm.map(bpmText) ?? "" }
         .onChange(of: sample.key, initial: true) { key = sample.key ?? "" }
+    }
+
+    /// Beschriftung davor, Enter übernimmt.
+    private func field(_ label: String, _ text: Binding<String>, width: CGFloat, submit: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Text(label).foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField("–", text: text).pill().frame(width: width).onSubmit(submit).accessibilityLabel(label)
+        }
     }
 
     private var waveform: some View {

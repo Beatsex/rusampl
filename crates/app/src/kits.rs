@@ -39,6 +39,7 @@ pub struct Kits {
     category: usize,
     pub format: usize,
     pub normalize: bool,
+    export_open: bool,
     result: String,
     /// Ordner des letzten Exports; die Ergebniszeile lässt sich von dort in eine DAW ziehen.
     folder: Option<PathBuf>,
@@ -266,6 +267,8 @@ impl Root {
         };
         let dest = self.text(Field::Dest).trim().to_string();
         if dest.is_empty() {
+            // Gleich dort aufklappen, wo man es einträgt.
+            self.kits.export_open = true;
             self.error = Some("Zielordner fehlt".into());
             return;
         }
@@ -485,6 +488,32 @@ impl Root {
                 .aria_label(format!("{name} aus dem Kit entfernen"))
             })
             .collect();
+        let open = self.kits.export_open;
+        let dest = self.text(Field::Dest);
+        let summary = format!(
+            "{} · {}{}",
+            if dest.is_empty() { "kein Zielordner".to_string() } else { file_name(dest) },
+            FORMATS[self.kits.format].0,
+            if self.kits.normalize { " · -1 dBFS" } else { "" }
+        );
+        let toggle = button("export-options", "Optionen", false, cx, |this, _, _| this.kits.export_open = !this.kits.export_open)
+            .child(icon(if open { "chevron_down" } else { "chevron_right" }, DIM))
+            .aria_expanded(open);
+        let export = row()
+            .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
+            .child(toggle);
+        // Selten gebraucht; die globale Vorlage steht in den Einstellungen.
+        let export = if open {
+            export
+                .child(self.field(Field::Dest, "Zielordner", 190., cx))
+                .child(button("pick", "…", false, cx, |this, _, cx| this.pick_dest(cx)).aria_label("Zielordner wählen"))
+                .child(self.format_button(cx))
+                .child(self.normalize_button(cx))
+                .child(button("readme", readme, false, cx, |this, _, cx| this.pick_readme(cx)))
+                .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
+        } else {
+            export.child(div().text_color(rgb(DIM)).child(summary))
+        };
         div()
             .id("kitview")
             .min_h(px(60.))
@@ -515,22 +544,7 @@ impl Root {
                     .child(button("addentry", "+ Sample", false, cx, |this, _, cx| this.add_entry(cx)))
                     .child(self.field(Field::NewCat, "Neue Kategorie ⏎", 130., cx)),
             ))
-            // Exportieren steht vor den Vorlagen, damit es beim Umbrechen nicht allein in eine Zeile rutscht.
-            .child(group(
-                "Export",
-                row()
-                    .child(self.field(Field::Dest, "Zielordner", 190., cx))
-                    .child(button("pick", "…", false, cx, |this, _, cx| {
-                        this.pick_dest(cx)
-                    })
-                    .aria_label("Zielordner wählen"))
-                    .child(self.format_button(cx))
-                    .child(self.normalize_button(cx))
-                    .child(button("export", "Exportieren", true, cx, |this, _, cx| this.export(cx)))
-                    .child(button("readme", readme, false, cx, |this, _, cx| this.pick_readme(cx)))
-                    .child(self.field(Field::TplKit, "Vorlage Kit", 120., cx))
-                    .child(self.field(Field::TplGlobal, "Vorlage global: {name}", 170., cx)),
-            ))
+            .child(group("Export", export))
             .child({
                 let line = div().id("result").text_color(rgb(DIM)).child(self.kits.result.clone());
                 match &self.kits.folder {

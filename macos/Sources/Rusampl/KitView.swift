@@ -9,6 +9,7 @@ struct KitView: View {
     @State private var newCategory = ""
     @State private var category = ""
     @State private var picking: Picking?
+    @State private var exportOpen = false
 
     private enum Picking { case cover, dest }
 
@@ -28,7 +29,7 @@ struct KitView: View {
                     }
                 }
                 exportRow
-                templateRow
+                if exportOpen { optionsRow }
                 if let folder = model.exportFolder {
                     Text(model.exportResult).foregroundStyle(.secondary)
                         .onDrag { NSItemProvider(object: URL(fileURLWithPath: folder, isDirectory: true) as NSURL) }
@@ -79,23 +80,35 @@ struct KitView: View {
 
     private var exportRow: some View {
         HStack {
+            Button("Exportieren") {
+                // Ohne Ziel gleich dort aufklappen, wo man es einträgt.
+                if model.exportDest.isEmpty { exportOpen = true }
+                model.export()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accentFill)
+            Button("Optionen", systemImage: exportOpen ? "chevron.down" : "chevron.right") { exportOpen.toggle() }
+                .accessibilityValue(exportOpen ? "offen" : "zu")
+            if !exportOpen {
+                Text("\(model.exportDest.isEmpty ? "kein Zielordner" : fileName(model.exportDest)) · \(model.exportFormat)\(model.normalize ? " · -1 dBFS" : "")")
+                    .foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    /// Selten gebraucht; die globale Vorlage steht in den Einstellungen.
+    @ViewBuilder private var optionsRow: some View {
+        HStack {
             TextField("Zielordner", text: $model.exportDest).frame(minWidth: 100)
             Button("…") { picking = .dest }.accessibilityLabel("Zielordner wählen")
             Picker("Format", selection: $model.exportFormat) {
                 ForEach(exportFormats, id: \.0) { Text($0.0).tag($0.0) }
             }
             .frame(width: 150)
-            Toggle("-1 dBFS", isOn: $model.normalize)
-            Button("Exportieren") { model.export() }
-                .buttonStyle(.borderedProminent)
         }
-    }
-
-    /// Eigene Zeile, sonst wird das Fenster zu breit.
-    private var templateRow: some View {
         HStack {
+            Toggle("-1 dBFS", isOn: $model.normalize).tint(Theme.accentFill)
             TextField("Vorlage Kit", text: $model.template).frame(width: 140).onSubmit { model.saveTemplates() }
-            TextField("Vorlage global: {name}", text: $model.globalTemplate).frame(width: 190).onSubmit { model.saveTemplates() }
         }
     }
 

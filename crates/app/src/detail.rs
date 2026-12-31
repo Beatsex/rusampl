@@ -15,7 +15,7 @@ use rusampl_core::{analysis, mark, stretch};
 
 use crate::layout::Pane;
 use crate::glass;
-use crate::{tabbable, bpm_text, button, drag_clip, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
+use crate::{tabbable, bpm_text, button, drag_clip, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE, TILE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
@@ -417,24 +417,34 @@ impl Root {
                     .child(div().w(px(140.)).flex_none().child(gain_track))
                     .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")))
             });
+        // Ruhige Zeile: Beschriftung davor, Felder ohne Rahmen, bis man tippt.
+        let mut quiet = |f: Field, hint: &'static str, name: &'static str, width: f32| {
+            let idle = self.active != Some(f);
+            self.field(f, hint, width, cx).aria_label(name).when(idle, |d| d.bg(rgba(TILE)).border_color(rgba(0)))
+        };
+        let label = |text: &'static str| div().text_color(rgb(DIM)).child(text);
+        let pair = |text: &'static str, field| div().flex().items_center().gap_1().child(label(text)).child(field);
         let marks = div()
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
-            .child(self.field(Field::Bpm, "BPM ⏎", 90., cx))
-            .child(self.field(Field::ManKey, "Tonart ⏎", 90., cx))
+            .gap_3()
+            .child(pair("BPM", quiet(Field::Bpm, "–", "BPM", 56.)))
+            .child(pair("Tonart", quiet(Field::ManKey, "–", "Tonart", 56.)))
             .children(chips)
-            .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
+            .child(quiet(Field::NewTag, "+ Tag", "Neuer Tag", 100.))
             // Vorhören wie im eigenen Track; leer: wie die Datei.
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().text_color(rgb(DIM)).child("Mein Track:"))
-                    .child(self.field(Field::TrackBpm, "BPM ⏎", 80., cx))
-                    .child(self.field(Field::TrackKey, "Tonart ⏎", 80., cx)),
+                    .border_l_1()
+                    .border_color(rgb(LINE))
+                    .pl_3()
+                    .child(label("Mein Track:"))
+                    .child(pair("BPM", quiet(Field::TrackBpm, "–", "BPM meines Tracks", 56.)))
+                    .child(pair("Tonart", quiet(Field::TrackKey, "–", "Tonart meines Tracks", 56.))),
             )
             .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
         let handle = self.divider(Pane::Wave, cx);

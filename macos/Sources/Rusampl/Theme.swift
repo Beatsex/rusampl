@@ -2,7 +2,9 @@ import SwiftUI
 
 /// Die dunkle Palette von rustyfiles, wie sie auch die Windows-App nutzt.
 enum Theme {
+    /// Helles Lila für Schrift und Symbole auf Dunkel; Flächen mit weißer Schrift nehmen `accentFill`.
     static let accent = Color(hex: 0xbba6e6)
+    static let accentFill = Color(hex: 0x8764b8)
     static let windowWash = Color(hex: 0x202020).opacity(0.40)
     static let contentWash = Color(hex: 0x141414).opacity(0.45)
     static let tile = Color.white.opacity(0.05)
