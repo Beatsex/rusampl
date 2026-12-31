@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rusampl_core::rusqlite::{self, Connection};
-use rusampl_core::{analysis, db, engine, export, kit, mark, scan, watch};
+use rusampl_core::{analysis, db, engine, export, kit, mark, scan, stretch, watch};
 
 uniffi::setup_scaffolding!();
 
@@ -242,6 +242,12 @@ impl Library {
     }
 
     /// Legt das Sample über das Laufende (Pads).
+    /// Wie `play`, in Tempo und Tonart des eigenen Tracks; `None`/leer: unverändert.
+    pub fn play_fitted(&self, path: String, trim: Trim, track_bpm: Option<f64>, track_key: String, bpm: Option<f64>, key: Option<String>) {
+        let fit = stretch::fit(track_bpm, &track_key, bpm, key.as_deref());
+        self.player.play_fitted(PathBuf::from(path), trim.into(), fit);
+    }
+
     pub fn layer(&self, path: String, trim: Trim) {
         self.player.layer(path.into(), trim.into());
     }

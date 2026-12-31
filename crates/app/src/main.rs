@@ -133,6 +133,8 @@ pub enum Field {
     NewKit,
     NewCat,
     Dest,
+    TrackBpm,
+    TrackKey,
     TplKit,
     TplGlobal,
 }
@@ -697,6 +699,11 @@ impl Root {
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
         match self.active {
             Some(f @ (Field::NewTag | Field::Bpm | Field::ManKey)) => self.submit_detail(f, cx),
+            // Tempo und Tonart des Tracks: Enter lässt die Auswahl gleich so klingen.
+            Some(Field::TrackBpm | Field::TrackKey) => {
+                self.set_active(None, cx);
+                self.play_selected();
+            }
             Some(f) => self.submit_kit(f, cx),
             None => {}
         }

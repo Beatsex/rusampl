@@ -1,5 +1,6 @@
 //! Wiedergabe-Engine: `Engine::render` läuft im Audio-Callback (keine Locks, keine
 //! Allokation); `Player` steuert Decoding, Device-Lebenszyklus und Freigabe.
+use crate::stretch::Fit;
 use basedrop::{Collector, Handle, Shared};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::any::Any;
@@ -266,14 +267,14 @@ fn open_cpal(rx: Consumer<Cmd>, active: Arc<AtomicBool>) -> Result<(Box<dyn Any>
 }
 
 enum Ctl {
-    Play(PathBuf, Trim, bool),
+    Play(PathBuf, Trim, bool, Fit),
     Stop,
 }
 
 impl Ctl {
     /// Macht `self` alle früheren Kommandos überflüssig? Ein Layer ersetzt nichts.
     fn supersedes(&self) -> bool {
-        matches!(self, Ctl::Play(_, _, false) | Ctl::Stop)
+        matches!(self, Ctl::Play(_, _, false, _) | Ctl::Stop)
     }
 }
 
@@ -282,6 +283,8 @@ impl Ctl {
 pub struct Player {
     tx: Sender<Ctl>,
     started: Arc<Mutex<Option<Instant>>>,
+    /// Tempo des zuletzt gestarteten Samples; die Position zählt in seiner eigenen Zeit.
+    speed: Mutex<f32>,
 }
 
 impl Player {
@@ -299,28 +302,37 @@ impl Player {
         let started = Arc::new(Mutex::new(None));
         let s = started.clone();
         std::thread::spawn(move || manage(rx, open, idle, s));
-        Player { tx, started }
+        Player { tx, started, speed: Mutex::new(1.0) }
     }
 
-    /// Zeit seit Start des aktuellen Samples; `None`, wenn nichts läuft. Ob es schon zu Ende
+    /// Stelle im aktuellen Sample, seit Start und in dessen eigenem Tempo; `None`, wenn nichts läuft. Ob es schon zu Ende
     /// ist, weiß der Aufrufer über die Dauer.
     // shortcut: Uhr statt Callback-Position (Gerätepuffer ~10-50 ms Versatz), bei Bedarf Position per Atomic aus der Engine.
     pub fn position(&self) -> Option<Duration> {
-        self.started.lock().ok()?.map(|t| t.elapsed())
+        let speed = *self.speed.lock().ok()?;
+        self.started.lock().ok()?.map(|t| t.elapsed().mul_f32(speed))
     }
 
     pub fn play(&self, path: PathBuf, trim: Trim) {
+        self.play_fitted(path, trim, Fit::NONE)
+    }
+
+    /// Wie `play`, in Tempo und Tonart angepasst.
+    pub fn play_fitted(&self, path: PathBuf, trim: Trim, fit: Fit) {
+        if let Ok(mut s) = self.speed.lock() {
+            *s = fit.speed;
+        }
         // Bis das neue Sample dekodiert ist, gibt es keine Position (statt der des alten).
         if let Ok(mut s) = self.started.lock() {
             *s = None;
         }
-        let _ = self.tx.send(Ctl::Play(path, trim, false));
+        let _ = self.tx.send(Ctl::Play(path, trim, false, fit));
     }
 
     /// Legt das Sample über das Laufende (Kit-Ansicht, polyphon).
     // shortcut: dekodiert bei jedem Antippen neu (kurze One-Shots: wenige ms), bei Bedarf Decode-Cache.
     pub fn layer(&self, path: PathBuf, trim: Trim) {
-        let _ = self.tx.send(Ctl::Play(path, trim, true));
+        let _ = self.tx.send(Ctl::Play(path, trim, true, Fit::NONE));
     }
 
     pub fn stop(&self) {
@@ -362,7 +374,7 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
             continue;
         }
         match msg {
-            Ok(Ctl::Play(path, trim, layer)) => {
+            Ok(Ctl::Play(path, trim, layer, fit)) => {
                 if out.is_none() {
                     let (tx, cons) = RingBuffer::new(16);
                     let active = Arc::new(AtomicBool::new(false));
@@ -379,6 +391,11 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
                     match load_until(&path, o.rate, &mut superseded) {
                         Ok(None) => {}
                         Ok(Some(data)) => {
+                            let data = crate::stretch::apply(data, o.rate, fit);
+                            // Während des Dehnens kann schon anderes gewählt sein.
+                            if superseded() {
+                                continue;
+                            }
                             let s = Shared::new(&handle, Sample(data));
                             let cmd = if layer { Cmd::Layer(s, trim) } else { Cmd::Play(s, trim) };
                             if o.tx.push(cmd).is_ok() && !layer {
@@ -412,7 +429,7 @@ mod tests {
 
     #[test]
     fn only_play_or_stop_supersedes_earlier_commands() {
-        let play = |layer| Ctl::Play(PathBuf::new(), Trim::default(), layer);
+        let play = |layer| Ctl::Play(PathBuf::new(), Trim::default(), layer, Fit::NONE);
         assert!(play(false).supersedes());
         assert!(Ctl::Stop.supersedes());
         assert!(!play(true).supersedes());

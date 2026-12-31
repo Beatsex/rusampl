@@ -19,6 +19,7 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 **Vorhören**
 - Farbige Wellenform (Bässe rot, Mitten grün, Höhen blau)
 - Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
+- Vorhören in Tempo und Tonart deines Tracks („Mein Track“; Signalsmith Stretch, nur fürs Hören)
 - Start, Ende und Gain einstellen und genau diesen Ausschnitt in die DAW ziehen („Bereich ziehen“; liegt als WAV neben der Datenbank, noch nicht am echten Gerät probiert)
 
 **Mini-Fenster**

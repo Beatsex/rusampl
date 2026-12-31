@@ -1,4 +1,5 @@
 pub mod similar;
+pub mod stretch;
 pub mod analysis;
 pub mod db;
 pub mod engine;

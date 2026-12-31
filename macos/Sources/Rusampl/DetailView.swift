@@ -45,6 +45,10 @@ struct DetailView: View {
                     model.addTag(newTag)
                     newTag = ""
                 }
+                // Vorhören wie im eigenen Track; leer: wie die Datei.
+                Text("Mein Track:").foregroundStyle(.secondary)
+                TextField("BPM ⏎", text: $model.trackBpm).frame(width: 70).onSubmit { model.play() }
+                TextField("Tonart ⏎", text: $model.trackKey).frame(width: 70).onSubmit { model.play() }
                 if !sample.fileTags.isEmpty {
                     Text("Datei: \(sample.fileTags)").italic().foregroundStyle(.secondary).lineLimit(1)
                 }

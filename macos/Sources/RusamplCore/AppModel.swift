@@ -32,6 +32,9 @@ public final class AppModel {
     public private(set) var folder: String?
     /// Kleines Fenster immer im Vordergrund.
     public var mini = false
+    /// Tempo und Tonart des eigenen Tracks fürs Vorhören; leer: wie die Datei.
+    public var trackBpm = ""
+    public var trackKey = ""
     public var autoPlay = true { didSet { if autoPlay != oldValue { save("auto_play", autoPlay ? "1" : "0") } } }
     public var exportDest = "" { didSet { if exportDest != oldValue { save("export_dest", exportDest) } } }
     /// Beschriftung aus `exportFormats`; dieselbe wie in der Windows-App.
@@ -244,7 +247,8 @@ public final class AppModel {
 
     public func play() {
         guard let s = selected, !s.missing else { library.stop(); return }
-        library.play(path: s.path, trim: Trim(start: trimStart, end: trimEnd, gain: dbToGain(gainDb)))
+        library.playFitted(path: s.path, trim: Trim(start: trimStart, end: trimEnd, gain: dbToGain(gainDb)),
+                           trackBpm: number(trackBpm), trackKey: trackKey, bpm: s.bpm, key: s.key)
     }
 
     public func stop() { library.stop() }

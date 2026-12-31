@@ -11,7 +11,7 @@ use gpui::{
     KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, Task, Window,
 };
 use rusampl_core::engine::{self, Trim};
-use rusampl_core::{analysis, mark};
+use rusampl_core::{analysis, mark, stretch};
 
 use crate::layout::Pane;
 use crate::glass;
@@ -151,7 +151,9 @@ impl Root {
         };
         let d = &self.detail;
         let trim = Trim { start: d.start, end: d.end, gain: db_to_gain(d.gain_db) };
-        self.player.play(PathBuf::from(&e.path), trim);
+        let track_bpm = self.text(Field::TrackBpm).trim().replace(',', ".").parse().ok();
+        let fit = stretch::fit(track_bpm, self.text(Field::TrackKey), e.bpm, e.key.as_deref());
+        self.player.play_fitted(PathBuf::from(&e.path), trim, fit);
         self.detail.awaiting = Some(Instant::now());
     }
 
@@ -420,6 +422,10 @@ impl Root {
             .child(self.field(Field::ManKey, "Tonart ⏎", 90., cx))
             .children(chips)
             .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
+            // Vorhören wie im eigenen Track; leer: wie die Datei.
+            .child(div().text_color(rgb(DIM)).child("Mein Track:"))
+            .child(self.field(Field::TrackBpm, "BPM ⏎", 80., cx))
+            .child(self.field(Field::TrackKey, "Tonart ⏎", 80., cx))
             .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
         let handle = self.divider(Pane::Wave, cx);
         Some(div().flex_none().px_3().gap_2().flex().flex_col().child(title).child(wave_area).child(marks).child(handle))

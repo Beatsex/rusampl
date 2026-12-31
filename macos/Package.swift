@@ -24,6 +24,9 @@ var targets: [Target] = [
             .linkedLibrary("iconv", .when(platforms: [.macOS])),
             .linkedLibrary("asound", .when(platforms: [.linux])),
             .linkedLibrary("m", .when(platforms: [.linux])),
+            // Signalsmith Stretch (Vorhören in Tempo und Tonart) ist C++.
+            .linkedLibrary("c++", .when(platforms: [.macOS])),
+            .linkedLibrary("stdc++", .when(platforms: [.linux])),
         ]
     ),
     .testTarget(name: "RusamplCoreTests", dependencies: ["RusamplCore"]),
