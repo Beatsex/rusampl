@@ -239,6 +239,20 @@ public final class AppModel {
 
     public func stop() { library.stop() }
 
+    /// Ist etwas markiert oder der Gain geändert? Dann lässt sich der Ausschnitt ziehen.
+    public var hasClip: Bool { trimStart > 0 || trimEnd < 1 || gainDb != 0 }
+
+    /// Schreibt den Ausschnitt als WAV; erst beim Ziehen, deshalb auf dem Hauptthread.
+    public func clip() -> URL? {
+        guard let s = selected, !s.missing else { return nil }
+        do {
+            return URL(fileURLWithPath: try library.clip(path: s.path, trim: Trim(start: trimStart, end: trimEnd, gain: dbToGain(gainDb))))
+        } catch {
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
     /// Stelle des Abspielkopfs als Anteil der Datei.
     public func playhead() -> Double? {
         guard let ms = library.positionMs(), let length = selected?.durationMs, length > 0 else { return nil }

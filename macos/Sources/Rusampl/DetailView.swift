@@ -16,6 +16,12 @@ struct DetailView: View {
             HStack {
                 Text(fileName(sample.path)).font(.title3.weight(.semibold)).lineLimit(1)
                 Spacer()
+                if model.hasClip && !sample.missing {
+                    Label("Bereich ziehen", systemImage: "square.and.arrow.up.on.square")
+                        .pill()
+                        .onDrag { model.clip().map { NSItemProvider(object: $0 as NSURL) } ?? NSItemProvider() }
+                        .help("Den markierten Ausschnitt als WAV in die DAW ziehen")
+                }
                 Text("Gain")
                 Slider(value: $model.gainDb, in: gainMin...gainMax, step: 0.5) { editing in if !editing { replay() } }
                     .frame(width: 160)

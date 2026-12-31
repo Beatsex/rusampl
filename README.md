@@ -20,7 +20,7 @@ The app's interface is currently German.
 **Preview**
 - Colored waveform (lows red, mids green, highs blue)
 - Auto-play while stepping through with the arrow keys, can be turned off
-- Set start, end and gain
+- Set start, end and gain, and drag just that part into your DAW ("Bereich ziehen"; written as WAV next to the database, not yet tried on real hardware)
 
 **Settings**
 - Auto-play, export folder, format, normalizing and the global naming template survive a restart (Windows: "Einstellungen" in the sidebar, Mac: `Cmd` + `,`)

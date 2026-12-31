@@ -239,6 +239,13 @@ impl Library {
         self.player.layer(path.into(), trim.into());
     }
 
+    /// Markierter Ausschnitt als WAV neben der Datenbank, zum Ziehen in eine DAW; liefert den Pfad.
+    pub fn clip(&self, path: String, trim: Trim) -> Result<String> {
+        let dir = self.db.with_file_name("clips");
+        let out = export::clip(Path::new(&path), trim.into(), &dir).map_err(CoreError::Failed)?;
+        Ok(out.to_string_lossy().into_owned())
+    }
+
     pub fn stop(&self) {
         self.player.stop();
     }

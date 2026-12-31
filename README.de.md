@@ -18,7 +18,7 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 **Vorhören**
 - Farbige Wellenform (Bässe rot, Mitten grün, Höhen blau)
 - Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
-- Start, Ende und Gain einstellen
+- Start, Ende und Gain einstellen und genau diesen Ausschnitt in die DAW ziehen („Bereich ziehen“; liegt als WAV neben der Datenbank, noch nicht am echten Gerät probiert)
 
 **Einstellungen**
 - Auto-Play, Export-Zielordner, Format, Normalisieren und die globale Namensvorlage bleiben nach dem Neustart erhalten (Windows: „Einstellungen" in der Seitenleiste, Mac: `Cmd` + `,`)

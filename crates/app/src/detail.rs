@@ -15,7 +15,7 @@ use rusampl_core::{analysis, mark};
 
 use crate::layout::Pane;
 use crate::glass;
-use crate::{tabbable, bpm_text, button, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
+use crate::{tabbable, bpm_text, button, drag_clip, file_name, icon, Field, Root, ACC, DIM, FIELD, INK, LINE};
 
 /// Wie `PEAK_BUCKETS` der Tauri-App.
 const BUCKETS: usize = 1000;
@@ -393,11 +393,17 @@ impl Root {
                 .aria_label(format!("Tag {tag_name} entfernen"))
             })
             .collect();
+        // Erst wenn etwas markiert oder der Gain geändert ist; sonst zieht man die Zeile selbst.
+        let clip = ((start, end, gain) != (0.0, 1.0, 0.0) && !e.missing).then(|| {
+            let chip = div().id("clip").flex_none().px_2().py(px(3.)).rounded_md().border_1().border_color(rgb(ACC)).cursor_grab().child("Bereich ziehen ⠿");
+            drag_clip(chip, PathBuf::from(&path), Trim { start, end, gain: db_to_gain(gain) })
+        });
         let title = div()
             .flex()
             .items_center()
             .gap_3()
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child(name))
+            .children(clip)
             .child(div().text_color(rgb(DIM)).child("Gain"))
             .child(div().w(px(140.)).flex_none().child(gain_track))
             .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")));

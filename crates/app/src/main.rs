@@ -21,7 +21,8 @@ use gpui::{
     FocusHandle, FontWeight, KeyBinding, KeyContext, KeyDownEvent, MouseButton, PathPromptOptions, Pixels, ScrollStrategy,
     SharedString, Stateful, Svg, Task, TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowControlArea, WindowOptions,
 };
-use rusampl_core::engine::Player;
+use rusampl_core::engine::{Player, Trim};
+use rusampl_core::export;
 use rusampl_core::rusqlite::Connection;
 use rusampl_core::{analysis, db, mark, scan, watch};
 use layout::Pane;
@@ -65,6 +66,22 @@ pub fn drag_out(d: Stateful<Div>, path: PathBuf, folder: bool) -> Stateful<Div> 
     let name: SharedString = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned().into();
     d.on_drag(path, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone())))
         .external_drag_payload(move |p: &PathBuf, _, _| Some(ExternalDragPayload::Files(FileDragPaths::new([(p.clone(), folder)]))))
+}
+
+/// Wie `drag_out`, aber gezogen wird der markierte Ausschnitt; die Datei entsteht erst,
+/// wenn der Zeiger das Fenster verlässt.
+// shortcut: dekodiert dabei auf dem UI-Thread (Loops: kurz), bei spürbarem Haken vorab im Hintergrund schreiben.
+pub fn drag_clip(d: Stateful<Div>, path: PathBuf, trim: Trim) -> Stateful<Div> {
+    let name: SharedString = format!("Bereich aus {}", file_name(&path.to_string_lossy())).into();
+    d.on_drag(path, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone()))).external_drag_payload(
+        move |p: &PathBuf, _, _| match export::clip(p, trim, &db_path()?.with_file_name("clips")) {
+            Ok(out) => Some(ExternalDragPayload::Files(FileDragPaths::new([(out, false)]))),
+            Err(e) => {
+                eprintln!("{e}");
+                None
+            }
+        },
+    )
 }
 
 /// Die Symbole der Seitenleiste, in die exe eingebettet.

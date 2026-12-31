@@ -188,6 +188,47 @@ fn write(path: &Path, stereo: &[f32], rate: u32, format: Format) -> Result<(), S
     }
 }
 
+/// Der markierte Ausschnitt samt Gain als WAV 24 in `dir`, zum Ziehen in eine DAW. Die DAW behält den
+/// Pfad, deshalb wird nichts überschrieben; derselbe Ausschnitt noch einmal liefert dieselbe Datei.
+pub fn clip(src: &Path, trim: engine::Trim, dir: &Path) -> Result<PathBuf, String> {
+    let (stereo, rate) = engine::decode(src)?;
+    let ms = |x: f32| (x.clamp(0.0, 1.0) as f64 * (stereo.len() / 2) as f64 * 1000.0 / rate as f64) as u64;
+    let (from, to) = (ms(trim.start), ms(trim.end));
+    let at = |x: f32| (x.clamp(0.0, 1.0) * (stereo.len() / 2) as f32) as usize;
+    let data: Vec<f32> = stereo
+        .get(at(trim.start) * 2..at(trim.end).max(at(trim.start)) * 2)
+        .filter(|s| !s.is_empty())
+        .ok_or("Der Ausschnitt ist leer")?
+        .iter()
+        .map(|s| s * trim.gain)
+        .collect();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut stem = format!("{} {from}-{to}ms", src.file_stem().unwrap_or_default().to_string_lossy());
+    if trim.gain != 1.0 {
+        stem += &format!(" {:+.1}dB", 20.0 * trim.gain.max(0.001).log10());
+    }
+    let stem = sanitize(&stem);
+    let fresh = dir.join(format!(".neu-{}", std::process::id()));
+    write(&fresh, &data, rate, Format::Wav24)?;
+    let bytes = std::fs::read(&fresh).map_err(|e| e.to_string())?;
+    for n in 1.. {
+        let out = dir.join(if n == 1 { format!("{stem}.wav") } else { format!("{stem}_{n}.wav") });
+        match std::fs::read(&out) {
+            Ok(old) if old == bytes => {
+                let _ = std::fs::remove_file(&fresh);
+                return Ok(out);
+            }
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::rename(&fresh, &out).map_err(|e| e.to_string())?;
+                return Ok(out);
+            }
+            Err(e) => return Err(format!("{}: {e}", out.display())),
+        }
+    }
+    unreachable!()
+}
+
 /// Exportiert das Kit nach `dest/<Kitname>/<Kategorie>/<Vorlage>.<Endung>`. Existiert der Kit-Ordner
 /// schon, entsteht ein neuer mit Zähler; vorhandene Dateien werden nie überschrieben.
 /// Fehlende oder nicht lesbare Samples werden übersprungen und im Bericht genannt.
@@ -504,5 +545,22 @@ mod tests {
         let (spec, got) = wav16(&rep.folder.join("FX/st.wav"));
         assert_eq!((spec.channels, spec.sample_rate, got.len()), (2, 48000, 200));
         assert_eq!((got[2], got[3]), (10, -10));
+    }
+
+    #[test]
+    fn clip_writes_the_marked_part_once_and_never_overwrites() {
+        let dir = crate::testutil::temp_dir();
+        let (src, out) = (dir.path().join("loop.wav"), dir.path().join("clips"));
+        crate::testutil::write_wav(&src, 44100, 44100);
+        let trim = |start, end, gain| engine::Trim { start, end, gain };
+        let half = clip(&src, trim(0.25, 0.75, 1.0), &out).unwrap();
+        assert_eq!(half.file_name().unwrap(), "loop 250-750ms.wav");
+        assert_eq!(hound::WavReader::open(&half).unwrap().duration(), 22050);
+        assert_eq!(clip(&src, trim(0.25, 0.75, 1.0), &out).unwrap(), half);
+        std::fs::write(&half, b"anderes").unwrap();
+        assert_eq!(clip(&src, trim(0.25, 0.75, 1.0), &out).unwrap().file_name().unwrap(), "loop 250-750ms_2.wav");
+        assert_eq!(std::fs::read(&half).unwrap(), b"anderes");
+        assert!(clip(&src, trim(0.5, 0.5, 1.0), &out).is_err());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2);
     }
 }
