@@ -20,6 +20,9 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Auto-Play beim Durchgehen mit den Pfeiltasten, abschaltbar
 - Start, Ende und Gain einstellen und genau diesen Ausschnitt in die DAW ziehen („Bereich ziehen“; liegt als WAV neben der Datenbank, noch nicht am echten Gerät probiert)
 
+**Mini-Fenster**
+- „Mini-Fenster“ macht die App klein (Suche, Wellenform, Liste) und hält sie über der DAW (im Vordergrund unter Windows und macOS, nicht unter Linux)
+
 **Einstellungen**
 - Auto-Play, Export-Zielordner, Format, Normalisieren und die globale Namensvorlage bleiben nach dem Neustart erhalten (Windows: „Einstellungen" in der Seitenleiste, Mac: `Cmd` + `,`)
 - Unter Windows merkt sich die App auch die gezogenen Bereichsgrößen

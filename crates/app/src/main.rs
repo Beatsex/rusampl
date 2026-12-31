@@ -5,6 +5,7 @@ mod folders;
 mod glass;
 mod kits;
 mod layout;
+mod mini;
 mod settings;
 
 use std::borrow::Cow;
@@ -214,6 +215,8 @@ pub struct Root {
     pub active: Option<Field>,
     favorites: bool,
     pub duplicates: bool,
+    /// Größe vor dem Mini-Fenster; `None`: großes Fenster.
+    full_size: Option<gpui::Size<gpui::Pixels>>,
     pub auto: bool,
     pub selected: Option<usize>,
     pub player: Player,
@@ -372,6 +375,7 @@ impl Root {
             active: Some(Field::Query),
             favorites: false,
             duplicates: false,
+            full_size: None,
             auto: true,
             selected: None,
             player: Player::new(),
@@ -873,6 +877,7 @@ impl Root {
             .child(div().flex_none().mx_2().h(px(1.)).bg(rgb(LINE)))
             .child(nav("auto", "play", auto, false, cx, |this, cx| this.toggle_auto(cx)))
             .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
+            .child(button("mini", "Mini-Fenster", false, cx, |this, window, cx| this.toggle_mini(window, cx)).mx_2())
             .child(nav("settings", "settings", "Einstellungen", self.settings.open, cx, |this, cx| this.toggle_settings(cx)))
     }
 
@@ -954,6 +959,7 @@ impl Render for Root {
         let status = self.error.clone().unwrap_or_else(|| format!("{count} Sample{}", if count == 1 { "" } else { "s" }));
         // Kopfzeile über die ganze Breite, Felder als Pillen wie die Adresszeile in rustyfiles.
         let pill = |f: Stateful<Div>| f.h(px(34.)).px_3().rounded_lg().flex().items_center();
+        let mini = self.full_size.is_some();
         let header = div()
             .gap_2()
             .flex()
@@ -963,11 +969,17 @@ impl Render for Root {
                     .relative()
                     .child(pill(self.field(Field::Query, "Suchen (Name, Tags, bpm:120, key:Am)", 200., cx)).w_full().pl(px(34.)))
                     .child(icon("search", FAINT).absolute().left(px(12.)).top(px(11.))),
-            )
-            .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
-            .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
-            .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
-            .child(pill(self.field(Field::Key, "Tonart", 76., cx)));
+            );
+        // Mini-Fenster: nur die Suche; BPM und Tonart gehen dort über `bpm:` und `key:`.
+        let header = if mini {
+            header.child(button("full", "Groß", false, cx, |this, window, cx| this.toggle_mini(window, cx)))
+        } else {
+            header
+                .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
+                .child(pill(self.field(Field::BpmMin, "BPM von", 84., cx)))
+                .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
+                .child(pill(self.field(Field::Key, "Tonart", 76., cx)))
+        };
         let cols = div()
             .h(px(24.))
             .border_b_1()
@@ -987,7 +999,7 @@ impl Render for Root {
             .min_h(px(96.))
             .px_1();
         let kits_h = self.pane(Pane::Kits, window);
-        let kits = self.kits.open.then(|| (self.divider(Pane::Kits, cx), self.kit_view(cx).h(px(kits_h))));
+        let kits = (self.kits.open && !mini).then(|| (self.divider(Pane::Kits, cx), self.kit_view(cx).h(px(kits_h))));
         let sidebar_w = self.pane(Pane::Sidebar, window);
         let detail = self.detail_view(window, cx);
         if detail.is_none() || self.settings.open {
@@ -1078,7 +1090,14 @@ impl Render for Root {
                     .p_2()
                     .gap_2()
                     .child(header)
-                    .child(div().flex_1().min_h_0().flex().child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)).child(main)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .when(!mini, |d| d.child(self.sidebar(sidebar_w, cx)).child(self.divider(Pane::Sidebar, cx)))
+                            .child(main),
+                    ),
             )
     }
 }
@@ -1103,7 +1122,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(720.), px(520.))),
+                // Klein genug für das Mini-Fenster.
+                window_min_size: Some(size(px(420.), px(420.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("rusampl".into()),
                     appears_transparent: CUSTOM_TITLEBAR,

@@ -28,6 +28,8 @@ public final class AppModel {
     public private(set) var favoritesOnly = false
     public private(set) var duplicatesOnly = false
     public private(set) var folder: String?
+    /// Kleines Fenster immer im Vordergrund.
+    public var mini = false
     public var autoPlay = true { didSet { if autoPlay != oldValue { save("auto_play", autoPlay ? "1" : "0") } } }
     public var exportDest = "" { didSet { if exportDest != oldValue { save("export_dest", exportDest) } } }
     /// Beschriftung aus `exportFormats`; dieselbe wie in der Windows-App.

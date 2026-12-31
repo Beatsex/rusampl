@@ -24,7 +24,7 @@ struct RusamplApp: App {
         WindowGroup("rusampl") {
             if let model {
                 ContentView(model: model)
-                    .frame(minWidth: 720, minHeight: 520)
+                    .frame(minWidth: model.mini ? 420 : 720, minHeight: model.mini ? 420 : 520)
                     // Dunkel wie die Windows-App; die Wellenfarben sind dafür gewählt.
                     .preferredColorScheme(.dark)
                     .tint(Theme.accent)
@@ -48,6 +48,7 @@ struct RusamplApp: App {
             }
         }
         .defaultSize(width: 1180, height: 760)
+        .windowLevel(model?.mini == true ? .floating : .normal)
         // Menüpunkt und Cmd+, bringt macOS mit.
         Settings {
             if let model { SettingsView(model: model).preferredColorScheme(.dark).tint(Theme.accent) }

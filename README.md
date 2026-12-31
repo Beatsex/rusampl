@@ -22,6 +22,9 @@ The app's interface is currently German.
 - Auto-play while stepping through with the arrow keys, can be turned off
 - Set start, end and gain, and drag just that part into your DAW ("Bereich ziehen"; written as WAV next to the database, not yet tried on real hardware)
 
+**Mini window**
+- "Mini-Fenster" shrinks the app to search, waveform and list and keeps it above your DAW (always on top on Windows and macOS, not on Linux)
+
 **Settings**
 - Auto-play, export folder, format, normalizing and the global naming template survive a restart (Windows: "Einstellungen" in the sidebar, Mac: `Cmd` + `,`)
 - On Windows the app also remembers the pane sizes you dragged

@@ -7,9 +7,22 @@ struct ContentView: View {
     @FocusState private var searchFocused: Bool
     @State private var pickingFolder = false
     @State private var removing: String?
+    /// Größe und Seitenleiste vor dem Mini-Fenster.
+    @State private var fullSize = CGSize(width: 1180, height: 760)
+    @State private var columns = NavigationSplitViewVisibility.all
+
+    private func toggleMini() {
+        guard let window = NSApp.keyWindow else { return }
+        model.mini.toggle()
+        columns = model.mini ? .detailOnly : .all
+        if model.mini { fullSize = window.contentLayoutRect.size }
+        let size = model.mini ? CGSize(width: 460, height: 560) : fullSize
+        // Erst nach dem Umbau, sonst hält die alte Mindestgröße das Fenster fest.
+        DispatchQueue.main.async { window.setContentSize(size) }
+    }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             sidebar.navigationSplitViewColumnWidth(min: 160, ideal: 210, max: 400)
         } detail: {
             VStack(spacing: 0) {
@@ -19,7 +32,7 @@ struct ContentView: View {
                 }
                 VSplitView {
                     list.frame(minHeight: 120).background(Theme.contentWash)
-                    if model.kitsOpen { KitView(model: model).frame(minHeight: 160, idealHeight: 260) }
+                    if model.kitsOpen && !model.mini { KitView(model: model).frame(minHeight: 160, idealHeight: 260) }
                 }
                 HStack {
                     Text(model.error ?? model.busy ?? "\(model.samples.count) Sample\(model.samples.count == 1 ? "" : "s")")
@@ -122,10 +135,16 @@ struct ContentView: View {
                     }
             }
             .pill()
-            TextField("Tag", text: $model.tag).pill().frame(width: 90)
-            TextField("BPM von", text: $model.bpmMin).pill().frame(width: 90)
-            TextField("bis", text: $model.bpmMax).pill().frame(width: 70)
-            TextField("Tonart", text: $model.key).pill().frame(width: 80)
+            // Mini-Fenster: nur die Suche; BPM und Tonart gehen dort über `bpm:` und `key:`.
+            if !model.mini {
+                TextField("Tag", text: $model.tag).pill().frame(width: 90)
+                TextField("BPM von", text: $model.bpmMin).pill().frame(width: 90)
+                TextField("bis", text: $model.bpmMax).pill().frame(width: 70)
+                TextField("Tonart", text: $model.key).pill().frame(width: 80)
+            }
+            Button(model.mini ? "Groß" : "Mini-Fenster", systemImage: model.mini ? "arrow.up.left.and.arrow.down.right" : "pip") { toggleMini() }
+                .labelStyle(.iconOnly)
+                .help(model.mini ? "Zurück zum großen Fenster" : "Kleines Fenster immer im Vordergrund")
         }
         .padding(8)
     }
