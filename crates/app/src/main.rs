@@ -839,7 +839,7 @@ impl Root {
                             })),
                     )
                     .child(icon("music", 0xff9f0a))
-                    .children(columns(self.row_name(&e.path), e.tags.join(", "), info, secs))
+                    .children(columns(self.row_name(&e.path), e.tags.join(", "), info, secs, self.full_size.is_some()))
                     // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
                     .when(!e.missing, |d| drag_out(d, PathBuf::from(&e.path), false))
                     .into_any_element()
@@ -903,17 +903,17 @@ impl Root {
             .flex_col()
             .min_h_0()
             .gap_1()
-            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && !self.duplicates && self.similar.is_none() && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
-            .child(nav("favonly", "star", "Favoriten", !self.settings.open && self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
-            .child(nav("dups", "copy", "Doppelte", !self.settings.open && self.duplicates, cx, |this, cx| this.show_duplicates(cx)))
-            .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open && !self.settings.open, |d| d.text_color(rgb(ACC))))
+            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && !self.duplicates && self.similar.is_none() && self.folders.current.is_none(), cx, |this, _, cx| this.show_all(cx)))
+            .child(nav("favonly", "star", "Favoriten", !self.settings.open && self.favorites, cx, |this, _, cx| this.show_favorites(true, cx)))
+            .child(nav("dups", "copy", "Doppelte", !self.settings.open && self.duplicates, cx, |this, _, cx| this.show_duplicates(cx)))
+            .child(nav("kits", "grid", "Kits", false, cx, |this, _, cx| this.toggle_kits(cx)).when(self.kits.open && !self.settings.open, |d| d.text_color(rgb(ACC))))
             .child(div().flex_none().px_3().pt_2().text_size(px(11.)).text_color(rgb(FAINT)).child("Ordner"))
             .child(self.folder_tree(cx))
             .child(div().flex_none().mx_2().h(px(1.)).bg(rgb(LINE)))
-            .child(nav("auto", "play", auto, false, cx, |this, cx| this.toggle_auto(cx)))
-            .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, cx| this.add_folder(cx)))
-            .child(button("mini", "Mini-Fenster", false, cx, |this, window, cx| this.toggle_mini(window, cx)).mx_2())
-            .child(nav("settings", "settings", "Einstellungen", self.settings.open, cx, |this, cx| this.toggle_settings(cx)))
+            .child(nav("auto", "play", auto, false, cx, |this, _, cx| this.toggle_auto(cx)))
+            .child(nav("folder", "folder", "Ordner hinzufügen", false, cx, |this, _, cx| this.add_folder(cx)))
+            .child(nav("mini", "copy", "Mini-Fenster", false, cx, |this, window, cx| this.toggle_mini(window, cx)))
+            .child(nav("settings", "settings", "Einstellungen", self.settings.open, cx, |this, _, cx| this.toggle_settings(cx)))
     }
 
     /// Leere Liste: sagen, was als Nächstes zu tun ist.
@@ -957,7 +957,7 @@ fn nav(
     label: &'static str,
     on: bool,
     cx: &mut Context<Root>,
-    action: impl Fn(&mut Root, &mut Context<Root>) + 'static,
+    action: impl Fn(&mut Root, &mut Window, &mut Context<Root>) + 'static,
 ) -> Stateful<Div> {
     let item = div()
         .id(id)
@@ -975,20 +975,21 @@ fn nav(
         .active(|s| s.opacity(0.7))
         .child(svg().path(icon).size(px(16.)).flex_none().text_color(rgb(ACC)))
         .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_click(cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
-            action(this, cx);
+            action(this, window, cx);
             cx.notify();
         }));
     tabbable(item, Role::Button, label).aria_toggled(if on { Toggled::True } else { Toggled::False })
 }
 
 /// Name, Tags, BPM/Tonart und Dauer; Kopfzeile und Zeilen teilen die Breiten.
-fn columns(name: String, tags: String, info: String, secs: String) -> [Div; 4] {
+fn columns(name: String, tags: String, info: String, secs: String, mini: bool) -> [Div; 4] {
     let cell = |w: f32| div().flex_none().w(px(w)).overflow_hidden().whitespace_nowrap().text_color(rgb(DIM));
     [
         div().flex_1().overflow_hidden().whitespace_nowrap().child(name),
-        cell(120.).child(tags),
+        // Im Mini-Fenster braucht der Name den Platz.
+        cell(120.).child(tags).when(mini, |d| d.hidden()),
         cell(100.).child(info),
         cell(52.).child(secs),
     ]
@@ -1046,7 +1047,7 @@ impl Render for Root {
             .text_color(rgb(DIM))
             .child(div().flex_none().w(px(20.)))
             .child(div().flex_none().w(px(12.)))
-            .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into()));
+            .children(columns("Name".into(), "Tags".into(), "BPM, Tonart".into(), "Dauer".into(), mini));
         let list = uniform_list("samples", count, cx.processor(|this, range, _window, cx| this.render_rows(range, cx)))
             .track_scroll(&self.scroll)
             .flex_1()

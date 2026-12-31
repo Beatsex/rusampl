@@ -427,9 +427,15 @@ impl Root {
             .children(chips)
             .child(self.field(Field::NewTag, "Neuer Tag ⏎", 130., cx))
             // Vorhören wie im eigenen Track; leer: wie die Datei.
-            .child(div().text_color(rgb(DIM)).child("Mein Track:"))
-            .child(self.field(Field::TrackBpm, "BPM ⏎", 80., cx))
-            .child(self.field(Field::TrackKey, "Tonart ⏎", 80., cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(rgb(DIM)).child("Mein Track:"))
+                    .child(self.field(Field::TrackBpm, "BPM ⏎", 80., cx))
+                    .child(self.field(Field::TrackKey, "Tonart ⏎", 80., cx)),
+            )
             .when(!file_tags.is_empty(), |d| d.child(div().italic().text_color(rgb(DIM)).child(format!("Datei: {file_tags}"))));
         let handle = self.divider(Pane::Wave, cx);
         Some(div().flex_none().px_3().gap_2().flex().flex_col().child(title).child(wave_area).child(marks).child(handle))
