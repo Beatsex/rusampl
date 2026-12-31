@@ -56,6 +56,8 @@ pub struct Filter {
     pub folder: String,
     /// Nur Dateien, deren Inhalt mehrfach vorkommt.
     pub duplicates: bool,
+    /// Pfad des Bezugssamples für „Klingt ähnlich“; leer: keine solche Ansicht.
+    pub similar_to: String,
 }
 
 #[derive(uniffi::Record)]
@@ -173,8 +175,13 @@ impl Library {
     pub fn samples(&self, f: Filter) -> Result<Vec<Sample>> {
         let bpm = (f.bpm_min.is_some() || f.bpm_max.is_some())
             .then(|| (f.bpm_min.unwrap_or(0.0), f.bpm_max.unwrap_or(f64::MAX)));
+        let view = match f.similar_to.as_str() {
+            "" if f.duplicates => scan::View::Duplicates,
+            "" => scan::View::All,
+            path => scan::View::Similar(path),
+        };
         let mut out = Vec::new();
-        scan::list_batched(&self.open()?, &f.query, f.favorites, &f.tag, bpm, &f.key, &f.folder, f.duplicates, 1000, &Default::default(), |batch| {
+        scan::list_batched(&self.open()?, &f.query, f.favorites, &f.tag, bpm, &f.key, &f.folder, view, 1000, &Default::default(), |batch| {
             out.extend(batch.into_iter().map(|e| Sample {
                 path: e.path,
                 missing: e.missing,

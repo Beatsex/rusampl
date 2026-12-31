@@ -72,6 +72,10 @@ ALTER TABLE kit ADD COLUMN cover TEXT;
 r#"
 CREATE TABLE kit_file (id INTEGER PRIMARY KEY, kit_id INTEGER NOT NULL REFERENCES kit(id) ON DELETE CASCADE,
     path TEXT NOT NULL, category TEXT NOT NULL);
+"#,
+// Klang-Merkmale für „Klingt ähnlich“; leer: stumm oder nicht lesbar. Ohne Zeile: noch nicht berechnet.
+r#"
+CREATE TABLE feature (sample_id INTEGER PRIMARY KEY REFERENCES sample(id) ON DELETE CASCADE, data BLOB NOT NULL);
 "#];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

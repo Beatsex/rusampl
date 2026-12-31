@@ -27,6 +27,10 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 filterBar
+                if let reference = model.similarTo {
+                    Button("Ähnlich wie \(fileName(reference))", systemImage: "xmark") { model.showAll() }
+                        .padding(.bottom, 4)
+                }
                 if let sample = model.selected {
                     DetailView(model: model, sample: sample).id(sample.path)
                 }
@@ -70,7 +74,7 @@ struct ContentView: View {
     private var sidebar: some View {
         List {
             Section {
-                navRow("Alle Samples", "waveform", on: !model.favoritesOnly && !model.duplicatesOnly && model.folder == nil) { model.showAll() }
+                navRow("Alle Samples", "waveform", on: !model.favoritesOnly && !model.duplicatesOnly && model.similarTo == nil && model.folder == nil) { model.showAll() }
                 navRow("Favoriten", "star", on: model.favoritesOnly) { model.show(folder: model.folder, favorites: true) }
                 navRow("Doppelte", "doc.on.doc", on: model.duplicatesOnly) { model.showDuplicates() }
                 navRow("Kits", "square.grid.2x2", on: model.kitsOpen) { model.kitsOpen.toggle() }
@@ -152,7 +156,7 @@ struct ContentView: View {
     @ViewBuilder private var list: some View {
         if model.samples.isEmpty && !model.loading {
             ContentUnavailableView {
-                Text(model.duplicatesOnly ? "Keine doppelten Dateien" : model.filtered ? "Nichts gefunden" : "Noch keine Samples")
+                Text(model.similarTo != nil ? "Noch nichts zum Vergleichen" : model.duplicatesOnly ? "Keine doppelten Dateien" : model.filtered ? "Nichts gefunden" : "Noch keine Samples")
             } description: {
                 Text(model.duplicatesOnly ? "Jede Datei in der Library gibt es nur einmal." : model.filtered ? "Suche kürzen oder Filter leeren." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
             } actions: {

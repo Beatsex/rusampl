@@ -10,6 +10,7 @@ Desktop-App für Windows und macOS, um Samples zu finden, vorzuhören und als Ki
 - Ordner hinzufügen; alle Unterordner werden eingelesen (WAV, AIFF, FLAC, MP3, OGG) und live überwacht
 - Ordnerbaum, virtuelle Liste und Suche über Name, Pfad und Tags
 - Filter nach Favoriten, Tag, BPM-Bereich und Tonart; `bpm:118-124` oder `key:Am` gehen auch direkt im Suchfeld
+- „Ähnliche“ sortiert die Library nach Klangnähe zum gewählten Sample (Klangfarbe, Helligkeit, Anschlag, Länge; ohne KI-Modell)
 - „Doppelte“ zeigt Dateien mit gleichem Inhalt, egal wo sie in der Library liegen
 - Eigene Tags; BPM und Tonart werden erkannt und lassen sich von Hand überschreiben
 - Umbenannte oder verschobene Dateien werden am Inhalt wiedererkannt und behalten Favoriten, Tags und Kit-Einträge

@@ -27,6 +27,8 @@ public final class AppModel {
     public var key = "" { didSet { if key != oldValue { reload(debounce: true) } } }
     public private(set) var favoritesOnly = false
     public private(set) var duplicatesOnly = false
+    /// Bezugssample von „Klingt ähnlich“.
+    public private(set) var similarTo: String?
     public private(set) var folder: String?
     /// Kleines Fenster immer im Vordergrund.
     public var mini = false
@@ -128,11 +130,11 @@ public final class AppModel {
 
     var filter: Filter {
         Filter(query: query, favorites: favoritesOnly, tag: tag, bpmMin: number(bpmMin), bpmMax: number(bpmMax),
-               key: key, folder: folder ?? "", duplicates: duplicatesOnly)
+               key: key, folder: folder ?? "", duplicates: duplicatesOnly, similarTo: similarTo ?? "")
     }
 
     public var filtered: Bool {
-        favoritesOnly || duplicatesOnly || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
+        favoritesOnly || duplicatesOnly || similarTo != nil || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
     }
 
     /// Ein neuer Aufruf verwirft das Ergebnis des laufenden.
@@ -158,14 +160,20 @@ public final class AppModel {
 
     /// Dateien, deren Inhalt mehrfach vorkommt, aus der ganzen Library.
     public func showDuplicates() {
-        guard !duplicatesOnly else { return }
-        (duplicatesOnly, favoritesOnly, folder) = (true, false, nil)
+        guard !duplicatesOnly || similarTo != nil else { return }
+        (duplicatesOnly, favoritesOnly, folder, similarTo) = (true, false, nil, nil)
+        reload()
+    }
+
+    /// Die Library nach Klangnähe zu `path`; Suche und Filter wirken weiter.
+    public func showSimilar(_ path: String) {
+        (duplicatesOnly, favoritesOnly, folder, similarTo) = (false, false, nil, path)
         reload()
     }
 
     public func show(folder: String?, favorites: Bool) {
-        guard folder != self.folder || favorites != favoritesOnly || duplicatesOnly else { return }
-        duplicatesOnly = false
+        guard folder != self.folder || favorites != favoritesOnly || duplicatesOnly || similarTo != nil else { return }
+        (duplicatesOnly, similarTo) = (false, nil)
         self.folder = folder
         favoritesOnly = favorites
         reload()

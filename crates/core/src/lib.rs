@@ -1,3 +1,4 @@
+pub mod similar;
 pub mod analysis;
 pub mod db;
 pub mod engine;

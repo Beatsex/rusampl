@@ -143,6 +143,7 @@ pub(crate) fn index_file(conn: &mut Connection, path: &Path) -> rusqlite::Result
         params![path_s, duration_ms, sample_rate, hash, size, mtime],
         |r| r.get(0),
     )?;
+    tx.execute("DELETE FROM feature WHERE sample_id = ?1", [id])?;
     tx.execute("DELETE FROM sample_fts WHERE rowid = ?1", [id])?;
     tx.execute(
         "INSERT INTO sample_fts(rowid, name, path, tags) VALUES (?1, ?2, ?3, ?4)",
@@ -237,11 +238,22 @@ pub fn list_filtered(
     key: &str,
 ) -> rusqlite::Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, "", false, |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, "", View::All, |e| {
         out.push(e);
         true
     })?;
     Ok(out)
+}
+
+/// Welche Samples die Liste zeigt und in welcher Reihenfolge; Suche und Filter wirken in jeder Ansicht.
+#[derive(Clone, Copy, Default)]
+pub enum View<'a> {
+    #[default]
+    All,
+    /// Dateien mit gleichem Inhalt wie eine andere, gleiche nebeneinander.
+    Duplicates,
+    /// Nach Klangnähe zum Sample mit diesem Pfad, es selbst zuerst.
+    Similar(&'a str),
 }
 
 /// Liest die Treffer zeilenweise; `on_entry` liefert `false`, um abzubrechen.
@@ -253,7 +265,7 @@ fn for_each_entry(
     bpm: Option<(f64, f64)>,
     key: &str,
     folder: &str,
-    duplicates: bool,
+    view: View,
     mut on_entry: impl FnMut(Entry) -> bool,
 ) -> rusqlite::Result<()> {
     // In die Suche Getipptes hat Vorrang vor den Feldern.
@@ -275,7 +287,7 @@ fn for_each_entry(
                 WHERE d.hash = s.hash AND d.size = s.size AND d.missing = 0 AND d.id <> s.id)))
          ORDER BY CASE WHEN ?9 THEN s.hash END, s.path",
     )?;
-    let rows = stmt.query_map(params![fts_query(&query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim(), folder, std::path::MAIN_SEPARATOR.to_string(), duplicates], |r| {
+    let rows = stmt.query_map(params![fts_query(&query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim(), folder, std::path::MAIN_SEPARATOR.to_string(), matches!(view, View::Duplicates)], |r| {
         let tags: Option<String> = r.get(4)?;
         Ok(Entry {
             path: r.get(0)?,
@@ -298,8 +310,7 @@ fn for_each_entry(
     Ok(())
 }
 
-/// Wie `list_filtered`, zusätzlich auf `folder` samt Unterordnern (leer: alle) und mit `duplicates`
-/// nur auf Dateien mit gleichem Inhalt wie eine andere, gleiche nebeneinander,
+/// Wie `list_filtered`, zusätzlich auf `folder` samt Unterordnern (leer: alle) und in der Ansicht `view`,
 /// aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
 pub fn list_batched(
     conn: &Connection,
@@ -309,20 +320,35 @@ pub fn list_batched(
     bpm: Option<(f64, f64)>,
     key: &str,
     folder: &str,
-    duplicates: bool,
+    view: View,
     batch: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_batch: impl FnMut(Vec<Entry>),
 ) -> rusqlite::Result<()> {
     use std::sync::atomic::Ordering;
     let mut buf = Vec::with_capacity(batch);
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, duplicates, |e| {
+    let mut push = |e| {
         buf.push(e);
         if buf.len() == batch {
             on_batch(std::mem::replace(&mut buf, Vec::with_capacity(batch)));
         }
         !cancel.load(Ordering::Relaxed)
-    })?;
+    };
+    if let View::Similar(reference) = view {
+        // Sortiert wird erst, wenn alle Treffer da sind.
+        let mut found = Vec::new();
+        for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, view, |e| {
+            found.push(e);
+            !cancel.load(Ordering::Relaxed)
+        })?;
+        for e in crate::similar::sort(conn, reference, found)? {
+            if !push(e) {
+                break;
+            }
+        }
+    } else {
+        for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, view, push)?;
+    }
     if !buf.is_empty() && !cancel.load(Ordering::Relaxed) {
         on_batch(buf);
     }
@@ -430,7 +456,7 @@ mod tests {
         scan_folder(&mut conn, dir.path()).unwrap();
         let dups = |conn: &Connection| {
             let mut names = Vec::new();
-            list_batched(conn, "", false, "", None, "", "", true, 10, &Default::default(), |b| {
+            list_batched(conn, "", false, "", None, "", "", View::Duplicates, 10, &Default::default(), |b| {
                 names.extend(b.iter().map(|e| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned()))
             })
             .unwrap();
@@ -457,12 +483,12 @@ mod tests {
         scan_folder(&mut conn, dir.path()).unwrap();
 
         let mut sizes = Vec::new();
-        list_batched(&conn, "", false, "", None, "", "", false, 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
+        list_batched(&conn, "", false, "", None, "", "", View::All, 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
         assert_eq!(sizes, [2, 1]);
 
         let cancel = AtomicBool::new(false);
         let mut batches = 0;
-        list_batched(&conn, "", false, "", None, "", "", false, 1, &cancel, |_| {
+        list_batched(&conn, "", false, "", None, "", "", View::All, 1, &cancel, |_| {
             batches += 1;
             cancel.store(true, Ordering::Relaxed);
         })
@@ -483,7 +509,7 @@ mod tests {
         let drums = dir.path().join("drums").to_string_lossy().into_owned();
         let names = |query: &str, folder: &str| {
             let mut out = Vec::new();
-            list_batched(&conn, query, false, "", None, "", folder, false, 10, &Default::default(), |b| {
+            list_batched(&conn, query, false, "", None, "", folder, View::All, 10, &Default::default(), |b| {
                 out.extend(b.into_iter().map(|e| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned()))
             })
             .unwrap();

@@ -404,6 +404,10 @@ impl Root {
             .gap_3()
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_size(px(18.)).child(name))
             .children(clip)
+            .when(!e.missing, |d| {
+                let path = path.clone();
+                d.child(button("similar", "Ähnliche", false, cx, move |this, _, cx| this.show_similar(path.clone(), cx)))
+            })
             .child(div().text_color(rgb(DIM)).child("Gain"))
             .child(div().w(px(140.)).flex_none().child(gain_track))
             .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")));

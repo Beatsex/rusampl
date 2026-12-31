@@ -27,7 +27,7 @@ use rusampl_core::export;
 use rusampl_core::rusqlite::Connection;
 use rusampl_core::{analysis, db, mark, scan, watch};
 use layout::Pane;
-use scan::Entry;
+use scan::{Entry, View};
 
 const BATCH: usize = 500;
 const ROW_H: Pixels = px(30.);
@@ -152,6 +152,7 @@ struct Filter {
     key: String,
     folder: String,
     duplicates: bool,
+    similar: Option<String>,
 }
 
 /// BPM-Bereich aus den beiden Feldern; eine leere Grenze ist offen.
@@ -215,6 +216,8 @@ pub struct Root {
     pub active: Option<Field>,
     favorites: bool,
     pub duplicates: bool,
+    /// Bezugssample von „Klingt ähnlich“.
+    pub similar: Option<String>,
     /// Größe vor dem Mini-Fenster; `None`: großes Fenster.
     full_size: Option<gpui::Size<gpui::Pixels>>,
     pub auto: bool,
@@ -253,7 +256,12 @@ fn open_db() -> Result<Connection, String> {
 
 fn send_rows(f: &Filter, cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
     let conn = open_db()?;
-    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, f.duplicates, BATCH, cancel, |batch| {
+    let view = match &f.similar {
+        Some(path) => View::Similar(path),
+        None if f.duplicates => View::Duplicates,
+        None => View::All,
+    };
+    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, view, BATCH, cancel, |batch| {
         let _ = tx.unbounded_send(Ok(batch));
     })
     .map_err(|e| e.to_string())?;
@@ -375,6 +383,7 @@ impl Root {
             active: Some(Field::Query),
             favorites: false,
             duplicates: false,
+            similar: None,
             full_size: None,
             auto: true,
             selected: None,
@@ -531,6 +540,7 @@ impl Root {
             key: self.text(Field::Key).to_string(),
             folder: self.folders.current.clone().unwrap_or_default(),
             duplicates: self.duplicates,
+            similar: self.similar.clone(),
         };
         let (tx, mut rx) = mpsc::unbounded();
         // Ein ersetzter Task wird verworfen, die Abfrage startet dann gar nicht erst.
@@ -832,9 +842,10 @@ impl Root {
 
     fn show_favorites(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.favorites != on || self.duplicates {
+        if self.favorites != on || self.duplicates || self.similar.is_some() {
             self.favorites = on;
             self.duplicates = false;
+            self.similar = None;
             self.load(Duration::ZERO, false, cx);
         }
     }
@@ -842,18 +853,25 @@ impl Root {
     /// Dateien, deren Inhalt mehrfach vorkommt, aus der ganzen Library.
     fn show_duplicates(&mut self, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if !self.duplicates {
-            (self.duplicates, self.favorites, self.folders.current) = (true, false, None);
+        if !self.duplicates || self.similar.is_some() {
+            (self.duplicates, self.favorites, self.folders.current, self.similar) = (true, false, None, None);
             self.load(Duration::ZERO, false, cx);
         }
+    }
+
+    /// Die Library nach Klangnähe zu `path`; Suche und Filter wirken weiter.
+    pub fn show_similar(&mut self, path: String, cx: &mut Context<Self>) {
+        (self.duplicates, self.favorites, self.folders.current, self.similar) = (false, false, None, Some(path));
+        self.load(Duration::ZERO, false, cx);
     }
 
     /// „Alle Samples": weder Ordner noch Favoriten.
     fn show_all(&mut self, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.favorites || self.duplicates || self.folders.current.is_some() {
+        if self.favorites || self.duplicates || self.similar.is_some() || self.folders.current.is_some() {
             self.favorites = false;
             self.duplicates = false;
+            self.similar = None;
             self.folders.current = None;
             self.load(Duration::ZERO, false, cx);
         }
@@ -868,7 +886,7 @@ impl Root {
             .flex_col()
             .min_h_0()
             .gap_1()
-            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && !self.duplicates && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
+            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && !self.duplicates && self.similar.is_none() && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", !self.settings.open && self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
             .child(nav("dups", "copy", "Doppelte", !self.settings.open && self.duplicates, cx, |this, cx| this.show_duplicates(cx)))
             .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open && !self.settings.open, |d| d.text_color(rgb(ACC))))
@@ -884,10 +902,13 @@ impl Root {
     /// Leere Liste: sagen, was als Nächstes zu tun ist.
     fn empty(&mut self, cx: &mut Context<Self>) -> Div {
         let filtered = self.favorites
+            || self.similar.is_some()
             || self.duplicates
             || self.folders.current.is_some()
             || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
-        let (title, hint) = if self.duplicates {
+        let (title, hint) = if self.similar.is_some() {
+            ("Noch nichts zum Vergleichen", "Der Klang wird im Hintergrund erfasst. Gleich noch einmal auf „Ähnliche“ klicken.")
+        } else if self.duplicates {
             ("Keine doppelten Dateien", "Jede Datei in der Library gibt es nur einmal.")
         } else if filtered {
             ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
@@ -980,6 +1001,12 @@ impl Render for Root {
                 .child(pill(self.field(Field::BpmMax, "bis", 64., cx)))
                 .child(pill(self.field(Field::Key, "Tonart", 76., cx)))
         };
+        let similar = self.similar.as_deref().map(|p| {
+            let label = format!("Ähnlich wie {}", file_name(p));
+            div().flex_none().px_4().pb_1().flex().child(
+                button("similar-off", label.clone(), false, cx, |this, _, cx| this.show_all(cx)).child(icon("close", DIM)).aria_label(format!("{label}: Ansicht schließen")),
+            )
+        });
         let cols = div()
             .h(px(24.))
             .border_b_1()
@@ -1042,6 +1069,7 @@ impl Render for Root {
                     return d.child(self.settings_view(cx));
                 }
                 d.children(detail)
+                    .children(similar)
                     .child(match empty {
                         Some(empty) => empty,
                         None => div().flex_1().min_h(px(120.)).flex().flex_col().child(cols).child(list),

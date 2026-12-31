@@ -1,5 +1,5 @@
 //! BPM und Tonart: Erkennung per stratum-dsp im Hintergrund, manuelle Werte haben Vorrang.
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::PathBuf;
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use std::thread::JoinHandle;
@@ -13,14 +13,32 @@ const RATE: u32 = 44100;
 /// Analysiert das nächste offene Sample. `Ok(false)`: nichts mehr zu tun.
 /// Defekte Dateien und Fehlschläge werden als erledigt markiert, damit sie nicht endlos wiederkehren.
 pub fn analyze_next(conn: &Connection) -> rusqlite::Result<bool> {
+    // Erst BPM und Tonart (die sieht man in der Liste), dann die Klang-Merkmale.
+    Ok(bpm_and_key_next(conn)? || features_next(conn)?)
+}
+
+fn features_next(conn: &Connection) -> rusqlite::Result<bool> {
+    let next: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, path FROM sample WHERE missing = 0 AND id NOT IN (SELECT sample_id FROM feature) ORDER BY id LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, path)) = next else { return Ok(false) };
+    let data: Vec<u8> = crate::similar::features(std::path::Path::new(&path)).iter().flat_map(|v| v.to_le_bytes()).collect();
+    conn.execute("INSERT OR REPLACE INTO feature(sample_id, data) VALUES (?1, ?2)", params![id, data])?;
+    Ok(true)
+}
+
+fn bpm_and_key_next(conn: &Connection) -> rusqlite::Result<bool> {
     let next: Option<(i64, String)> = conn
         .query_row(
             "SELECT id, path FROM sample WHERE analyzed = 0 AND missing = 0 AND duration_ms >= ?1 ORDER BY id LIMIT 1",
             [MIN_ANALYZE_MS],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map(Some)
-        .or_else(|e| if matches!(e, rusqlite::Error::QueryReturnedNoRows) { Ok(None) } else { Err(e) })?;
+        .optional()?;
     let Some((id, path)) = next else { return Ok(false) };
 
     let result = crate::engine::load(std::path::Path::new(&path), RATE).ok().and_then(|stereo| {
@@ -114,8 +132,8 @@ mod tests {
     #[test]
     fn detects_loop_and_skips_one_shots() {
         let (_d, conn, lp, shot) = setup();
-        assert!(analyze_next(&conn).unwrap());
-        assert!(!analyze_next(&conn).unwrap()); // One-Shot wird übersprungen
+        // BPM/Tonart nur für den Loop, Klang-Merkmale für beide, dann ist Schluss.
+        assert_eq!((0..10).take_while(|_| analyze_next(&conn).unwrap()).count(), 3);
         let all = list(&conn, "", false, "").unwrap();
         let (l, s) = (all.iter().find(|e| e.path == lp).unwrap(), all.iter().find(|e| e.path == shot).unwrap());
         let bpm = l.bpm.expect("BPM erkannt");

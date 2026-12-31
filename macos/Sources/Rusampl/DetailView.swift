@@ -22,6 +22,7 @@ struct DetailView: View {
                         .onDrag { model.clip().map { NSItemProvider(object: $0 as NSURL) } ?? NSItemProvider() }
                         .help("Den markierten Ausschnitt als WAV in die DAW ziehen")
                 }
+                if !sample.missing { Button("Ähnliche") { model.showSimilar(sample.path) } }
                 Text("Gain")
                 Slider(value: $model.gainDb, in: gainMin...gainMax, step: 0.5) { editing in if !editing { replay() } }
                     .frame(width: 160)

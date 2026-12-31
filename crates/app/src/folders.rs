@@ -122,6 +122,7 @@ impl Root {
     fn select_folder(&mut self, path: String, cx: &mut Context<Self>) {
         self.settings.open = false;
         self.duplicates = false;
+        self.similar = None;
         let current = &mut self.folders.current;
         *current = (current.as_ref() != Some(&path)).then_some(path);
         self.load(Duration::ZERO, false, cx);
