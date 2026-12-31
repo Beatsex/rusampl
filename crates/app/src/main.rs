@@ -133,6 +133,7 @@ struct Filter {
     bpm: Option<(f64, f64)>,
     key: String,
     folder: String,
+    duplicates: bool,
 }
 
 /// BPM-Bereich aus den beiden Feldern; eine leere Grenze ist offen.
@@ -195,6 +196,7 @@ pub struct Root {
     /// Feld mit Tastatureingabe; `None`: die Tasten gehören Liste und Pads.
     pub active: Option<Field>,
     favorites: bool,
+    pub duplicates: bool,
     pub auto: bool,
     pub selected: Option<usize>,
     pub player: Player,
@@ -231,7 +233,7 @@ fn open_db() -> Result<Connection, String> {
 
 fn send_rows(f: &Filter, cancel: &AtomicBool, tx: &mpsc::UnboundedSender<Result<Vec<Entry>, String>>) -> Result<(), String> {
     let conn = open_db()?;
-    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, BATCH, cancel, |batch| {
+    scan::list_batched(&conn, &f.query, f.favorites, &f.tag, f.bpm, &f.key, &f.folder, f.duplicates, BATCH, cancel, |batch| {
         let _ = tx.unbounded_send(Ok(batch));
     })
     .map_err(|e| e.to_string())?;
@@ -352,6 +354,7 @@ impl Root {
             texts: Default::default(),
             active: Some(Field::Query),
             favorites: false,
+            duplicates: false,
             auto: true,
             selected: None,
             player: Player::new(),
@@ -506,6 +509,7 @@ impl Root {
             bpm: bpm_range(self.text(Field::BpmMin), self.text(Field::BpmMax)),
             key: self.text(Field::Key).to_string(),
             folder: self.folders.current.clone().unwrap_or_default(),
+            duplicates: self.duplicates,
         };
         let (tx, mut rx) = mpsc::unbounded();
         // Ein ersetzter Task wird verworfen, die Abfrage startet dann gar nicht erst.
@@ -727,6 +731,15 @@ impl Root {
         tabbable(field, Role::TextInput, name).aria_value(value)
     }
 
+    /// Bei Doppelten steht der Ordner dabei, sonst sähen beide Zeilen gleich aus.
+    fn row_name(&self, path: &str) -> String {
+        let name = file_name(path);
+        match std::path::Path::new(path).parent().filter(|_| self.duplicates) {
+            Some(dir) => format!("{name}  ·  {}", dir.display()),
+            None => name,
+        }
+    }
+
     fn render_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         // `uniform_list` fragt je Frame Zeile 0 nur ab, um die Höhe zu messen: dafür reicht eine leere Box.
         if range == (0..1) && self.rows.entries.len() > 1 && self.scroll.0.borrow().base_handle.bounds().size.height >= ROW_H * 2. {
@@ -788,7 +801,7 @@ impl Root {
                             })),
                     )
                     .child(icon("music", 0xff9f0a))
-                    .children(columns(file_name(&e.path), e.tags.join(", "), info, secs))
+                    .children(columns(self.row_name(&e.path), e.tags.join(", "), info, secs))
                     // Aus dem Fenster gezogen wird die echte Datei abgelegt, etwa in eine DAW.
                     .when(!e.missing, |d| drag_out(d, PathBuf::from(&e.path), false))
                     .into_any_element()
@@ -798,8 +811,18 @@ impl Root {
 
     fn show_favorites(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.favorites != on {
+        if self.favorites != on || self.duplicates {
             self.favorites = on;
+            self.duplicates = false;
+            self.load(Duration::ZERO, false, cx);
+        }
+    }
+
+    /// Dateien, deren Inhalt mehrfach vorkommt, aus der ganzen Library.
+    fn show_duplicates(&mut self, cx: &mut Context<Self>) {
+        self.settings.open = false;
+        if !self.duplicates {
+            (self.duplicates, self.favorites, self.folders.current) = (true, false, None);
             self.load(Duration::ZERO, false, cx);
         }
     }
@@ -807,8 +830,9 @@ impl Root {
     /// „Alle Samples": weder Ordner noch Favoriten.
     fn show_all(&mut self, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.favorites || self.folders.current.is_some() {
+        if self.favorites || self.duplicates || self.folders.current.is_some() {
             self.favorites = false;
+            self.duplicates = false;
             self.folders.current = None;
             self.load(Duration::ZERO, false, cx);
         }
@@ -823,8 +847,9 @@ impl Root {
             .flex_col()
             .min_h_0()
             .gap_1()
-            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
+            .child(nav("all", "wave", "Alle Samples", !self.settings.open && !self.favorites && !self.duplicates && self.folders.current.is_none(), cx, |this, cx| this.show_all(cx)))
             .child(nav("favonly", "star", "Favoriten", !self.settings.open && self.favorites, cx, |this, cx| this.show_favorites(true, cx)))
+            .child(nav("dups", "copy", "Doppelte", !self.settings.open && self.duplicates, cx, |this, cx| this.show_duplicates(cx)))
             .child(nav("kits", "grid", "Kits", false, cx, |this, cx| this.toggle_kits(cx)).when(self.kits.open && !self.settings.open, |d| d.text_color(rgb(ACC))))
             .child(div().flex_none().px_3().pt_2().text_size(px(11.)).text_color(rgb(FAINT)).child("Ordner"))
             .child(self.folder_tree(cx))
@@ -837,9 +862,12 @@ impl Root {
     /// Leere Liste: sagen, was als Nächstes zu tun ist.
     fn empty(&mut self, cx: &mut Context<Self>) -> Div {
         let filtered = self.favorites
+            || self.duplicates
             || self.folders.current.is_some()
             || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
-        let (title, hint) = if filtered {
+        let (title, hint) = if self.duplicates {
+            ("Keine doppelten Dateien", "Jede Datei in der Library gibt es nur einmal.")
+        } else if filtered {
             ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
         } else {
             ("Noch keine Samples", "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
@@ -916,7 +944,7 @@ impl Render for Root {
                 div()
                     .flex_1()
                     .relative()
-                    .child(pill(self.field(Field::Query, "Suchen (Name, Pfad, Tags)", 200., cx)).w_full().pl(px(34.)))
+                    .child(pill(self.field(Field::Query, "Suchen (Name, Tags, bpm:120, key:Am)", 200., cx)).w_full().pl(px(34.)))
                     .child(icon("search", FAINT).absolute().left(px(12.)).top(px(11.))),
             )
             .child(pill(self.field(Field::Tag, "Tag", 90., cx)))

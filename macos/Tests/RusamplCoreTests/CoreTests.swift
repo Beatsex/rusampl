@@ -30,7 +30,7 @@ final class CoreTests: XCTestCase {
         let lib = try Library(dbPath: dir.appendingPathComponent("db/library.db").path)
         let root = dir.appendingPathComponent("lib").path
         try lib.addFolder(path: root)
-        var filter = Filter(query: "kick", favorites: false, tag: "", bpmMin: nil, bpmMax: nil, key: "", folder: root)
+        var filter = Filter(query: "kick", favorites: false, tag: "", bpmMin: nil, bpmMax: nil, key: "", folder: root, duplicates: false)
         let found = try lib.samples(f: filter)
         XCTAssertEqual(found.count, 1)
         let path = found[0].path
@@ -55,7 +55,7 @@ final class CoreTests: XCTestCase {
 
         try writeWav(dir.appendingPathComponent("lib/drums/snare.wav"))
         try lib.rescan()
-        XCTAssertEqual(try lib.samples(f: Filter(query: "snare", favorites: false, tag: "", bpmMin: nil, bpmMax: nil, key: "", folder: "")).count, 1)
+        XCTAssertEqual(try lib.samples(f: Filter(query: "snare", favorites: false, tag: "", bpmMin: nil, bpmMax: nil, key: "", folder: "", duplicates: false)).count, 1)
 
         XCTAssertThrowsError(try lib.createKit(name: "  "))
         try lib.removeFolder(path: root)

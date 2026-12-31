@@ -197,6 +197,30 @@ fn fts_query(query: &str) -> String {
         .join(" ")
 }
 
+/// Zieht `bpm:120`, `bpm:118-124` und `key:Am` aus der Suche: (Rest, BPM-Bereich, Tonart).
+/// Ein halb getipptes `bpm:` filtert noch nicht.
+fn search_filters(query: &str) -> (String, Option<(f64, f64)>, Option<&str>) {
+    let (mut rest, mut bpm, mut key) = (Vec::new(), None, None);
+    for word in query.split_whitespace() {
+        match word.split_once(':') {
+            Some((name, value)) if name.eq_ignore_ascii_case("bpm") => {
+                let number = |s: &str| s.replace(',', ".").parse::<f64>().ok();
+                bpm = match value.split_once('-') {
+                    Some((lo, hi)) => match (number(lo), number(hi)) {
+                        (None, None) => bpm,
+                        (lo, hi) => Some((lo.unwrap_or(0.0), hi.unwrap_or(f64::MAX))),
+                    },
+                    // Ohne Bereich: der angezeigte, gerundete Wert.
+                    None => number(value).map(|v| (v - 0.5, v + 0.5)).or(bpm),
+                };
+            }
+            Some((name, value)) if name.eq_ignore_ascii_case("key") => key = Some(value).filter(|v| !v.is_empty()).or(key),
+            _ => rest.push(word),
+        }
+    }
+    (rest.join(" "), bpm, key)
+}
+
 /// Library-Liste nach Pfad sortiert; leere Suche liefert alle Samples, sonst die Treffer.
 /// `favorites_only` und ein nicht leerer `tag` (eigener Tag, ohne Groß/Kleinschreibung) filtern zusätzlich.
 pub fn list(conn: &Connection, query: &str, favorites_only: bool, tag: &str) -> rusqlite::Result<Vec<Entry>> {
@@ -213,7 +237,7 @@ pub fn list_filtered(
     key: &str,
 ) -> rusqlite::Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, "", |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, "", false, |e| {
         out.push(e);
         true
     })?;
@@ -229,8 +253,12 @@ fn for_each_entry(
     bpm: Option<(f64, f64)>,
     key: &str,
     folder: &str,
+    duplicates: bool,
     mut on_entry: impl FnMut(Entry) -> bool,
 ) -> rusqlite::Result<()> {
+    // In die Suche Getipptes hat Vorrang vor den Feldern.
+    let (query, typed_bpm, typed_key) = search_filters(query);
+    let (bpm, key) = (typed_bpm.or(bpm), typed_key.unwrap_or(key));
     let mut stmt = conn.prepare(
         "SELECT s.path, s.missing, s.duration_ms,
                 EXISTS(SELECT 1 FROM favorite WHERE sample_id = s.id),
@@ -243,9 +271,11 @@ fn for_each_entry(
            AND (?4 IS NULL OR s.bpm BETWEEN ?4 AND ?5)
            AND (?6 = '' OR s.key = ?6 COLLATE NOCASE)
            AND (?7 = '' OR substr(s.path, 1, length(rtrim(?7, '\\/')) + 1) = rtrim(?7, '\\/') || ?8)
-         ORDER BY s.path",
+           AND (?9 = 0 OR (s.missing = 0 AND EXISTS(SELECT 1 FROM sample d
+                WHERE d.hash = s.hash AND d.size = s.size AND d.missing = 0 AND d.id <> s.id)))
+         ORDER BY CASE WHEN ?9 THEN s.hash END, s.path",
     )?;
-    let rows = stmt.query_map(params![fts_query(query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim(), folder, std::path::MAIN_SEPARATOR.to_string()], |r| {
+    let rows = stmt.query_map(params![fts_query(&query), favorites_only, tag.trim(), bpm.map(|b| b.0), bpm.map(|b| b.1), key.trim(), folder, std::path::MAIN_SEPARATOR.to_string(), duplicates], |r| {
         let tags: Option<String> = r.get(4)?;
         Ok(Entry {
             path: r.get(0)?,
@@ -268,7 +298,8 @@ fn for_each_entry(
     Ok(())
 }
 
-/// Wie `list_filtered`, zusätzlich auf `folder` samt Unterordnern (leer: alle),
+/// Wie `list_filtered`, zusätzlich auf `folder` samt Unterordnern (leer: alle) und mit `duplicates`
+/// nur auf Dateien mit gleichem Inhalt wie eine andere, gleiche nebeneinander,
 /// aber in Häppchen zu `batch` Zeilen an `on_batch`; bricht ab, sobald `cancel` gesetzt ist.
 pub fn list_batched(
     conn: &Connection,
@@ -278,13 +309,14 @@ pub fn list_batched(
     bpm: Option<(f64, f64)>,
     key: &str,
     folder: &str,
+    duplicates: bool,
     batch: usize,
     cancel: &std::sync::atomic::AtomicBool,
     mut on_batch: impl FnMut(Vec<Entry>),
 ) -> rusqlite::Result<()> {
     use std::sync::atomic::Ordering;
     let mut buf = Vec::with_capacity(batch);
-    for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, |e| {
+    for_each_entry(conn, query, favorites_only, tag, bpm, key, folder, duplicates, |e| {
         buf.push(e);
         if buf.len() == batch {
             on_batch(std::mem::replace(&mut buf, Vec::with_capacity(batch)));
@@ -381,6 +413,40 @@ mod tests {
     }
 
     #[test]
+    fn typed_filters_leave_the_rest_of_the_search() {
+        assert_eq!(search_filters("kick bpm:118-124 key:Am"), ("kick".into(), Some((118.0, 124.0)), Some("Am")));
+        assert_eq!(search_filters("BPM:120,5"), (String::new(), Some((120.0, 121.0)), None));
+        assert_eq!(search_filters("bpm:90-"), (String::new(), Some((90.0, f64::MAX)), None));
+        assert_eq!(search_filters("bpm: key: bpm:x a:b"), ("a:b".into(), None, None));
+    }
+
+    #[test]
+    fn duplicates_are_files_with_equal_content_side_by_side() {
+        let dir = temp_dir();
+        for (n, frames) in [("a.wav", 441), ("b.wav", 882), ("c.wav", 441), ("d.wav", 882), ("single.wav", 100)] {
+            write_wav(&dir.path().join(n), 44100, frames);
+        }
+        let mut conn = db::open_in_memory().unwrap();
+        scan_folder(&mut conn, dir.path()).unwrap();
+        let dups = |conn: &Connection| {
+            let mut names = Vec::new();
+            list_batched(conn, "", false, "", None, "", "", true, 10, &Default::default(), |b| {
+                names.extend(b.iter().map(|e| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned()))
+            })
+            .unwrap();
+            names
+        };
+        let found = dups(&conn);
+        assert_eq!(found.len(), 4);
+        for pair in found.chunks(2) {
+            assert!(pair == ["a.wav", "c.wav"] || pair == ["b.wav", "d.wav"], "{found:?}");
+        }
+        std::fs::remove_file(dir.path().join("c.wav")).unwrap();
+        rescan(&mut conn).unwrap();
+        assert_eq!(dups(&conn), ["b.wav", "d.wav"]);
+    }
+
+    #[test]
     fn list_batched_delivers_batches_and_stops_on_cancel() {
         use std::sync::atomic::{AtomicBool, Ordering};
         let dir = temp_dir();
@@ -391,12 +457,12 @@ mod tests {
         scan_folder(&mut conn, dir.path()).unwrap();
 
         let mut sizes = Vec::new();
-        list_batched(&conn, "", false, "", None, "", "", 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
+        list_batched(&conn, "", false, "", None, "", "", false, 2, &AtomicBool::new(false), |b| sizes.push(b.len())).unwrap();
         assert_eq!(sizes, [2, 1]);
 
         let cancel = AtomicBool::new(false);
         let mut batches = 0;
-        list_batched(&conn, "", false, "", None, "", "", 1, &cancel, |_| {
+        list_batched(&conn, "", false, "", None, "", "", false, 1, &cancel, |_| {
             batches += 1;
             cancel.store(true, Ordering::Relaxed);
         })
@@ -417,7 +483,7 @@ mod tests {
         let drums = dir.path().join("drums").to_string_lossy().into_owned();
         let names = |query: &str, folder: &str| {
             let mut out = Vec::new();
-            list_batched(&conn, query, false, "", None, "", folder, 10, &Default::default(), |b| {
+            list_batched(&conn, query, false, "", None, "", folder, false, 10, &Default::default(), |b| {
                 out.extend(b.into_iter().map(|e| Path::new(&e.path).file_name().unwrap().to_string_lossy().into_owned()))
             })
             .unwrap();

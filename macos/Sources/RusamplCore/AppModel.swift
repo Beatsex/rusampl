@@ -26,6 +26,7 @@ public final class AppModel {
     public var bpmMax = "" { didSet { if bpmMax != oldValue { reload(debounce: true) } } }
     public var key = "" { didSet { if key != oldValue { reload(debounce: true) } } }
     public private(set) var favoritesOnly = false
+    public private(set) var duplicatesOnly = false
     public private(set) var folder: String?
     public var autoPlay = true { didSet { if autoPlay != oldValue { save("auto_play", autoPlay ? "1" : "0") } } }
     public var exportDest = "" { didSet { if exportDest != oldValue { save("export_dest", exportDest) } } }
@@ -125,11 +126,11 @@ public final class AppModel {
 
     var filter: Filter {
         Filter(query: query, favorites: favoritesOnly, tag: tag, bpmMin: number(bpmMin), bpmMax: number(bpmMax),
-               key: key, folder: folder ?? "")
+               key: key, folder: folder ?? "", duplicates: duplicatesOnly)
     }
 
     public var filtered: Bool {
-        favoritesOnly || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
+        favoritesOnly || duplicatesOnly || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
     }
 
     /// Ein neuer Aufruf verwirft das Ergebnis des laufenden.
@@ -153,8 +154,16 @@ public final class AppModel {
 
     public func showAll() { show(folder: nil, favorites: false) }
 
+    /// Dateien, deren Inhalt mehrfach vorkommt, aus der ganzen Library.
+    public func showDuplicates() {
+        guard !duplicatesOnly else { return }
+        (duplicatesOnly, favoritesOnly, folder) = (true, false, nil)
+        reload()
+    }
+
     public func show(folder: String?, favorites: Bool) {
-        guard folder != self.folder || favorites != favoritesOnly else { return }
+        guard folder != self.folder || favorites != favoritesOnly || duplicatesOnly else { return }
+        duplicatesOnly = false
         self.folder = folder
         favoritesOnly = favorites
         reload()

@@ -54,6 +54,8 @@ pub struct Filter {
     pub key: String,
     /// Samt Unterordnern; leer: alle.
     pub folder: String,
+    /// Nur Dateien, deren Inhalt mehrfach vorkommt.
+    pub duplicates: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -172,7 +174,7 @@ impl Library {
         let bpm = (f.bpm_min.is_some() || f.bpm_max.is_some())
             .then(|| (f.bpm_min.unwrap_or(0.0), f.bpm_max.unwrap_or(f64::MAX)));
         let mut out = Vec::new();
-        scan::list_batched(&self.open()?, &f.query, f.favorites, &f.tag, bpm, &f.key, &f.folder, 1000, &Default::default(), |batch| {
+        scan::list_batched(&self.open()?, &f.query, f.favorites, &f.tag, bpm, &f.key, &f.folder, f.duplicates, 1000, &Default::default(), |batch| {
             out.extend(batch.into_iter().map(|e| Sample {
                 path: e.path,
                 missing: e.missing,

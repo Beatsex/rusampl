@@ -57,8 +57,9 @@ struct ContentView: View {
     private var sidebar: some View {
         List {
             Section {
-                navRow("Alle Samples", "waveform", on: !model.favoritesOnly && model.folder == nil) { model.showAll() }
+                navRow("Alle Samples", "waveform", on: !model.favoritesOnly && !model.duplicatesOnly && model.folder == nil) { model.showAll() }
                 navRow("Favoriten", "star", on: model.favoritesOnly) { model.show(folder: model.folder, favorites: true) }
+                navRow("Doppelte", "doc.on.doc", on: model.duplicatesOnly) { model.showDuplicates() }
                 navRow("Kits", "square.grid.2x2", on: model.kitsOpen) { model.kitsOpen.toggle() }
             }
             Section("Ordner") {
@@ -112,7 +113,7 @@ struct ContentView: View {
         HStack {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
-                TextField("Suchen (Name, Pfad, Tags)", text: $model.query)
+                TextField("Suchen (Name, Tags, bpm:120, key:Am)", text: $model.query)
                     .focused($searchFocused)
                     .onKeyPress(.escape) {
                         model.stop()
@@ -132,9 +133,9 @@ struct ContentView: View {
     @ViewBuilder private var list: some View {
         if model.samples.isEmpty && !model.loading {
             ContentUnavailableView {
-                Text(model.filtered ? "Nichts gefunden" : "Noch keine Samples")
+                Text(model.duplicatesOnly ? "Keine doppelten Dateien" : model.filtered ? "Nichts gefunden" : "Noch keine Samples")
             } description: {
-                Text(model.filtered ? "Suche kürzen oder Filter leeren." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
+                Text(model.duplicatesOnly ? "Jede Datei in der Library gibt es nur einmal." : model.filtered ? "Suche kürzen oder Filter leeren." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
             } actions: {
                 if !model.filtered { Button("Ordner hinzufügen") { pickingFolder = true } }
             }
@@ -150,7 +151,7 @@ struct ContentView: View {
                 TableColumn("Name") { s in
                     HStack {
                         Image(systemName: "music.note").foregroundStyle(Theme.audio).accessibilityHidden(true)
-                        Text(fileName(s.path) + (s.missing ? " (fehlt)" : ""))
+                        Text(fileName(s.path) + (model.duplicatesOnly ? "  ·  " + (s.path as NSString).deletingLastPathComponent : "") + (s.missing ? " (fehlt)" : ""))
                             .strikethrough(s.missing)
                             .foregroundStyle(s.missing ? .secondary : .primary)
                     }

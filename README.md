@@ -11,7 +11,8 @@ The app's interface is currently German.
 **Library**
 - Add folders; all subfolders are scanned (WAV, AIFF, FLAC, MP3, OGG) and watched live
 - Folder tree, virtual list, and search by name, path and tags
-- Filter by favorites, tag, BPM range and key
+- Filter by favorites, tag, BPM range and key; you can also type `bpm:118-124` or `key:Am` into the search box
+- "Doppelte" lists files with identical content, wherever they are in the library
 - Your own tags; BPM and key are detected and can be overridden by hand
 - Renamed or moved files are recognized by their content and keep favorites, tags and kit entries
 - Drag samples from the list into your DAW, or the kit folder after an export (not yet tried on real hardware)
