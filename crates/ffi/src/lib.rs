@@ -241,20 +241,20 @@ impl Library {
         self.player.play(path.into(), trim.into());
     }
 
-    /// Legt das Sample über das Laufende (Pads).
     /// Wie `play`, in Tempo und Tonart des eigenen Tracks; `None`/leer: unverändert.
     pub fn play_fitted(&self, path: String, trim: Trim, track_bpm: Option<f64>, track_key: String, bpm: Option<f64>, key: Option<String>) {
         let fit = stretch::fit(track_bpm, &track_key, bpm, key.as_deref());
         self.player.play_fitted(PathBuf::from(path), trim.into(), fit);
     }
 
+    /// Legt das Sample über das Laufende (Pads).
     pub fn layer(&self, path: String, trim: Trim) {
         self.player.layer(path.into(), trim.into());
     }
 
     /// Markierter Ausschnitt als WAV neben der Datenbank, zum Ziehen in eine DAW; liefert den Pfad.
     pub fn clip(&self, path: String, trim: Trim) -> Result<String> {
-        let dir = self.db.with_file_name("clips");
+        let dir = export::clips_dir(&self.db);
         let out = export::clip(Path::new(&path), trim.into(), &dir).map_err(CoreError::Failed)?;
         Ok(out.to_string_lossy().into_owned())
     }

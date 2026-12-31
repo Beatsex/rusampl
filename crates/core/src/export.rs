@@ -188,15 +188,20 @@ fn write(path: &Path, stereo: &[f32], rate: u32, format: Format) -> Result<(), S
     }
 }
 
+/// Ordner der gezogenen Ausschnitte, neben der Datenbank.
+pub fn clips_dir(db: &Path) -> PathBuf {
+    db.with_file_name("clips")
+}
+
 /// Der markierte Ausschnitt samt Gain als WAV 24 in `dir`, zum Ziehen in eine DAW. Die DAW behält den
 /// Pfad, deshalb wird nichts überschrieben; derselbe Ausschnitt noch einmal liefert dieselbe Datei.
 pub fn clip(src: &Path, trim: engine::Trim, dir: &Path) -> Result<PathBuf, String> {
     let (stereo, rate) = engine::decode(src)?;
-    let ms = |x: f32| (x.clamp(0.0, 1.0) as f64 * (stereo.len() / 2) as f64 * 1000.0 / rate as f64) as u64;
-    let (from, to) = (ms(trim.start), ms(trim.end));
     let at = |x: f32| (x.clamp(0.0, 1.0) * (stereo.len() / 2) as f32) as usize;
+    let (a, b) = (at(trim.start), at(trim.end).max(at(trim.start)));
+    let (from, to) = (a as u64 * 1000 / rate as u64, b as u64 * 1000 / rate as u64);
     let data: Vec<f32> = stereo
-        .get(at(trim.start) * 2..at(trim.end).max(at(trim.start)) * 2)
+        .get(a * 2..b * 2)
         .filter(|s| !s.is_empty())
         .ok_or("Der Ausschnitt ist leer")?
         .iter()

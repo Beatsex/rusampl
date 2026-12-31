@@ -13,21 +13,25 @@ const RATE: u32 = 44100;
 /// Analysiert das nächste offene Sample. `Ok(false)`: nichts mehr zu tun.
 /// Defekte Dateien und Fehlschläge werden als erledigt markiert, damit sie nicht endlos wiederkehren.
 pub fn analyze_next(conn: &Connection) -> rusqlite::Result<bool> {
-    // Erst BPM und Tonart (die sieht man in der Liste), dann die Klang-Merkmale.
-    Ok(bpm_and_key_next(conn)? || features_next(conn)?)
+    // Erst die Klang-Merkmale (schnell, sonst bliebe „Ähnliche“ lange leer), dann BPM und Tonart.
+    Ok(features_next(conn)? || bpm_and_key_next(conn)?)
 }
 
 fn features_next(conn: &Connection) -> rusqlite::Result<bool> {
-    let next: Option<(i64, String)> = conn
+    let next: Option<(i64, String, Option<i64>, Option<i64>)> = conn
         .query_row(
-            "SELECT id, path FROM sample WHERE missing = 0 AND id NOT IN (SELECT sample_id FROM feature) ORDER BY id LIMIT 1",
+            "SELECT id, path, size, mtime FROM sample WHERE missing = 0 AND id NOT IN (SELECT sample_id FROM feature) ORDER BY id LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let Some((id, path)) = next else { return Ok(false) };
+    let Some((id, path, size, mtime)) = next else { return Ok(false) };
     let data: Vec<u8> = crate::similar::features(std::path::Path::new(&path)).iter().flat_map(|v| v.to_le_bytes()).collect();
-    conn.execute("INSERT OR REPLACE INTO feature(sample_id, data) VALUES (?1, ?2)", params![id, data])?;
+    // Nur, wenn die Datei während des Rechnens dieselbe blieb; sonst beim nächsten Mal neu.
+    conn.execute(
+        "INSERT OR REPLACE INTO feature(sample_id, data) SELECT id, ?2 FROM sample WHERE id = ?1 AND size IS ?3 AND mtime IS ?4",
+        params![id, data, size, mtime],
+    )?;
     Ok(true)
 }
 
@@ -148,14 +152,14 @@ mod tests {
         set_bpm(&conn, &lp, Some(93.5)).unwrap();
         set_key(&conn, &lp, Some(" Dm ")).unwrap();
         set_bpm(&conn, &lp, Some(f64::NAN)).unwrap(); // ungültig, ignoriert
-        assert!(analyze_next(&conn).unwrap());
+        while analyze_next(&conn).unwrap() {}
         let e = &list(&conn, "loop", false, "").unwrap()[0];
         assert_eq!((e.bpm, e.key.as_deref(), e.bpm_manual, e.key_manual), (Some(93.5), Some("Dm"), true, true));
 
         // Aufheben: Wert weg, wird neu erkannt.
         set_bpm(&conn, &lp, None).unwrap();
         set_key(&conn, &lp, None).unwrap();
-        assert!(analyze_next(&conn).unwrap());
+        while analyze_next(&conn).unwrap() {}
         let e = &list(&conn, "loop", false, "").unwrap()[0];
         assert!(!e.bpm_manual && !e.key_manual && e.key.as_deref() != Some("Dm"));
     }

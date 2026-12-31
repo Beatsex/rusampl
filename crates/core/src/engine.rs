@@ -391,11 +391,8 @@ fn manage(rx: mpsc::Receiver<Ctl>, mut open: Opener, idle: Duration, started: Ar
                     match load_until(&path, o.rate, &mut superseded) {
                         Ok(None) => {}
                         Ok(Some(data)) => {
-                            let data = crate::stretch::apply(data, o.rate, fit);
                             // Während des Dehnens kann schon anderes gewählt sein.
-                            if superseded() {
-                                continue;
-                            }
+                            let Some(data) = crate::stretch::apply(data, o.rate, fit, &mut superseded) else { continue };
                             let s = Shared::new(&handle, Sample(data));
                             let cmd = if layer { Cmd::Layer(s, trim) } else { Cmd::Play(s, trim) };
                             if o.tx.push(cmd).is_ok() && !layer {

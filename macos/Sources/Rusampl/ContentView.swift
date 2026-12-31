@@ -14,6 +14,8 @@ struct ContentView: View {
     private func toggleMini() {
         guard let window = NSApp.keyWindow else { return }
         model.mini.toggle()
+        // Sonst lösten Buchstaben unsichtbare Pads aus.
+        if model.mini { model.kitsOpen = false }
         columns = model.mini ? .detailOnly : .all
         if model.mini { fullSize = window.contentLayoutRect.size }
         let size = model.mini ? CGSize(width: 460, height: 560) : fullSize
@@ -146,6 +148,9 @@ struct ContentView: View {
                 TextField("bis", text: $model.bpmMax).pill().frame(width: 70)
                 TextField("Tonart", text: $model.key).pill().frame(width: 80)
             }
+            if model.mini && model.hasHiddenFilter {
+                Button("Filter aus") { model.clearFilters() }
+            }
             Button(model.mini ? "Groß" : "Mini-Fenster", systemImage: model.mini ? "arrow.up.left.and.arrow.down.right" : "pip") { toggleMini() }
                 .labelStyle(.iconOnly)
                 .help(model.mini ? "Zurück zum großen Fenster" : "Kleines Fenster immer im Vordergrund")
@@ -156,9 +161,9 @@ struct ContentView: View {
     @ViewBuilder private var list: some View {
         if model.samples.isEmpty && !model.loading {
             ContentUnavailableView {
-                Text(model.similarTo != nil ? "Noch nichts zum Vergleichen" : model.duplicatesOnly ? "Keine doppelten Dateien" : model.filtered ? "Nichts gefunden" : "Noch keine Samples")
+                Text(model.searching ? "Nichts gefunden" : model.similarTo != nil ? "Noch nichts zum Vergleichen" : model.duplicatesOnly ? "Keine doppelten Dateien" : "Noch keine Samples")
             } description: {
-                Text(model.duplicatesOnly ? "Jede Datei in der Library gibt es nur einmal." : model.filtered ? "Suche kürzen oder Filter leeren." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
+                Text(model.searching ? "Suche kürzen oder Filter leeren." : model.similarTo != nil ? "Der Klang wird im Hintergrund erfasst (stumme Dateien nie). Gleich noch einmal versuchen." : model.duplicatesOnly ? "Jede Datei in der Library gibt es nur einmal." : "Wähle einen Ordner. Die Dateien bleiben, wo sie sind.")
             } actions: {
                 if !model.filtered { Button("Ordner hinzufügen") { pickingFolder = true } }
             }

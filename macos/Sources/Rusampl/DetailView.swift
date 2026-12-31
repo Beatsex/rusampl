@@ -23,11 +23,14 @@ struct DetailView: View {
                         .help("Den markierten Ausschnitt als WAV in die DAW ziehen")
                 }
                 if !sample.missing { Button("Ähnliche") { model.showSimilar(sample.path) } }
-                Text("Gain")
-                Slider(value: $model.gainDb, in: gainMin...gainMax, step: 0.5) { editing in if !editing { replay() } }
-                    .frame(width: 160)
-                    .accessibilityLabel("Gain")
-                Text("\(model.gainDb, specifier: "%.1f") dB").monospacedDigit().frame(width: 64, alignment: .trailing)
+                // Im Mini-Fenster ist dafür kein Platz.
+                if !model.mini {
+                    Text("Gain")
+                    Slider(value: $model.gainDb, in: gainMin...gainMax, step: 0.5) { editing in if !editing { replay() } }
+                        .frame(width: 160)
+                        .accessibilityLabel("Gain")
+                    Text("\(model.gainDb, specifier: "%.1f") dB").monospacedDigit().frame(width: 64, alignment: .trailing)
+                }
             }
             waveform
                 .frame(height: 96)
@@ -35,21 +38,23 @@ struct DetailView: View {
                 .glassEffect(in: .rect(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border))
             HStack {
-                TextField("BPM ⏎", text: $bpm).frame(width: 80).onSubmit { model.setBpm(bpm) }
-                TextField("Tonart ⏎", text: $key).frame(width: 80).onSubmit { model.setKey(key) }
-                ForEach(sample.tags, id: \.self) { tag in
-                    Button { model.removeTag(tag) } label: { Label(tag, systemImage: "xmark") }
-                        .accessibilityLabel("Tag \(tag) entfernen")
-                }
-                TextField("Neuer Tag ⏎", text: $newTag).frame(width: 120).onSubmit {
-                    model.addTag(newTag)
-                    newTag = ""
+                if !model.mini {
+                    TextField("BPM ⏎", text: $bpm).frame(width: 80).onSubmit { model.setBpm(bpm) }
+                    TextField("Tonart ⏎", text: $key).frame(width: 80).onSubmit { model.setKey(key) }
+                    ForEach(sample.tags, id: \.self) { tag in
+                        Button { model.removeTag(tag) } label: { Label(tag, systemImage: "xmark") }
+                            .accessibilityLabel("Tag \(tag) entfernen")
+                    }
+                    TextField("Neuer Tag ⏎", text: $newTag).frame(width: 120).onSubmit {
+                        model.addTag(newTag)
+                        newTag = ""
+                    }
                 }
                 // Vorhören wie im eigenen Track; leer: wie die Datei.
                 Text("Mein Track:").foregroundStyle(.secondary)
                 TextField("BPM ⏎", text: $model.trackBpm).frame(width: 70).onSubmit { model.play() }
                 TextField("Tonart ⏎", text: $model.trackKey).frame(width: 70).onSubmit { model.play() }
-                if !sample.fileTags.isEmpty {
+                if !sample.fileTags.isEmpty && !model.mini {
                     Text("Datei: \(sample.fileTags)").italic().foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()

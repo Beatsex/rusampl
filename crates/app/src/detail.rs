@@ -400,6 +400,7 @@ impl Root {
             let chip = div().id("clip").flex_none().px_2().py(px(3.)).rounded_md().border_1().border_color(rgb(ACC)).cursor_grab().child("Bereich ziehen ⠿");
             drag_clip(chip, PathBuf::from(&path), Trim { start, end, gain: db_to_gain(gain) })
         });
+        let mini = self.full_size.is_some();
         let title = div()
             .flex()
             .items_center()
@@ -410,9 +411,12 @@ impl Root {
                 let path = path.clone();
                 d.child(button("similar", "Ähnliche", false, cx, move |this, _, cx| this.show_similar(path.clone(), cx)))
             })
-            .child(div().text_color(rgb(DIM)).child("Gain"))
-            .child(div().w(px(140.)).flex_none().child(gain_track))
-            .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")));
+            // Im Mini-Fenster ist dafür kein Platz.
+            .when(!mini, |d| {
+                d.child(div().text_color(rgb(DIM)).child("Gain"))
+                    .child(div().w(px(140.)).flex_none().child(gain_track))
+                    .child(div().w(px(56.)).flex_none().child(format!("{gain} dB")))
+            });
         let marks = div()
             .flex()
             .flex_wrap()

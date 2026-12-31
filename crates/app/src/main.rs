@@ -75,7 +75,7 @@ pub fn drag_out(d: Stateful<Div>, path: PathBuf, folder: bool) -> Stateful<Div> 
 pub fn drag_clip(d: Stateful<Div>, path: PathBuf, trim: Trim) -> Stateful<Div> {
     let name: SharedString = format!("Bereich aus {}", file_name(&path.to_string_lossy())).into();
     d.on_drag(path, move |_, _, _, cx| cx.new(|_| DragLabel(name.clone()))).external_drag_payload(
-        move |p: &PathBuf, _, _| match export::clip(p, trim, &db_path()?.with_file_name("clips")) {
+        move |p: &PathBuf, _, _| match export::clip(p, trim, &export::clips_dir(&db_path()?)) {
             Ok(out) => Some(ExternalDragPayload::Files(FileDragPaths::new([(out, false)]))),
             Err(e) => {
                 eprintln!("{e}");
@@ -221,7 +221,7 @@ pub struct Root {
     /// Bezugssample von „Klingt ähnlich“.
     pub similar: Option<String>,
     /// Größe vor dem Mini-Fenster; `None`: großes Fenster.
-    full_size: Option<gpui::Size<gpui::Pixels>>,
+    pub full_size: Option<gpui::Size<gpui::Pixels>>,
     pub auto: bool,
     pub selected: Option<usize>,
     pub player: Player,
@@ -849,10 +849,9 @@ impl Root {
 
     fn show_favorites(&mut self, on: bool, cx: &mut Context<Self>) {
         self.settings.open = false;
-        if self.favorites != on || self.duplicates || self.similar.is_some() {
+        if self.favorites != on || self.duplicates {
             self.favorites = on;
             self.duplicates = false;
-            self.similar = None;
             self.load(Duration::ZERO, false, cx);
         }
     }
@@ -868,7 +867,18 @@ impl Root {
 
     /// Die Library nach Klangnähe zu `path`; Suche und Filter wirken weiter.
     pub fn show_similar(&mut self, path: String, cx: &mut Context<Self>) {
-        (self.duplicates, self.favorites, self.folders.current, self.similar) = (false, false, None, Some(path));
+        (self.duplicates, self.similar) = (false, Some(path));
+        // Die Auswahl bleibt (sie steht jetzt oben), samt Deck.
+        self.load(Duration::ZERO, true, cx);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    /// Alles, was das Mini-Fenster nicht zeigt: Ordner, Favoriten und die Filterfelder.
+    fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        for f in [Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key] {
+            self.texts[f as usize].clear();
+        }
+        (self.favorites, self.folders.current) = (false, None);
         self.load(Duration::ZERO, false, cx);
     }
 
@@ -913,8 +923,13 @@ impl Root {
             || self.duplicates
             || self.folders.current.is_some()
             || [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
-        let (title, hint) = if self.similar.is_some() {
-            ("Noch nichts zum Vergleichen", "Der Klang wird im Hintergrund erfasst. Gleich noch einmal auf „Ähnliche“ klicken.")
+        let typed = [Field::Query, Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty())
+            || self.favorites
+            || self.folders.current.is_some();
+        let (title, hint) = if typed {
+            ("Nichts gefunden", "Suche kürzen oder Filter leeren.")
+        } else if self.similar.is_some() {
+            ("Noch nichts zum Vergleichen", "Der Klang wird im Hintergrund erfasst (stumme Dateien nie). Gleich noch einmal versuchen.")
         } else if self.duplicates {
             ("Keine doppelten Dateien", "Jede Datei in der Library gibt es nur einmal.")
         } else if filtered {
@@ -999,8 +1014,13 @@ impl Render for Root {
                     .child(icon("search", FAINT).absolute().left(px(12.)).top(px(11.))),
             );
         // Mini-Fenster: nur die Suche; BPM und Tonart gehen dort über `bpm:` und `key:`.
+        let hidden_filter = self.favorites
+            || self.folders.current.is_some()
+            || [Field::Tag, Field::BpmMin, Field::BpmMax, Field::Key].into_iter().any(|f| !self.text(f).is_empty());
         let header = if mini {
-            header.child(button("full", "Groß", false, cx, |this, window, cx| this.toggle_mini(window, cx)))
+            header
+                .when(hidden_filter, |d| d.child(button("filters-off", "Filter aus", true, cx, |this, _, cx| this.clear_filters(cx))))
+                .child(button("full", "Groß", false, cx, |this, window, cx| this.toggle_mini(window, cx)))
         } else {
             header
                 .child(pill(self.field(Field::Tag, "Tag", 90., cx)))
@@ -1158,6 +1178,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // Klein genug für das Mini-Fenster.
+                // shortcut: gilt auch fürs große Fenster; GPUI ändert die Mindestgröße nicht zur Laufzeit.
                 window_min_size: Some(size(px(420.), px(420.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("rusampl".into()),

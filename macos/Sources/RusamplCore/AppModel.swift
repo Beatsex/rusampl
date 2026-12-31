@@ -136,6 +136,11 @@ public final class AppModel {
                key: key, folder: folder ?? "", duplicates: duplicatesOnly, similarTo: similarTo ?? "")
     }
 
+    /// Schränkt etwas die Liste ein (unabhängig von der Ansicht)?
+    public var searching: Bool {
+        favoritesOnly || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
+    }
+
     public var filtered: Bool {
         favoritesOnly || duplicatesOnly || similarTo != nil || folder != nil || ![query, tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty)
     }
@@ -159,7 +164,20 @@ public final class AppModel {
         }
     }
 
-    public func showAll() { show(folder: nil, favorites: false) }
+    public func showAll() {
+        guard similarTo != nil || duplicatesOnly || favoritesOnly || folder != nil else { return }
+        (similarTo, duplicatesOnly, favoritesOnly, folder) = (nil, false, false, nil)
+        reload()
+    }
+
+    /// Alles, was das Mini-Fenster nicht zeigt: Ordner, Favoriten und die Filterfelder.
+    public func clearFilters() {
+        (tag, bpmMin, bpmMax, key) = ("", "", "", "")
+        (favoritesOnly, folder) = (false, nil)
+        reload()
+    }
+
+    public var hasHiddenFilter: Bool { favoritesOnly || folder != nil || ![tag, bpmMin, bpmMax, key].allSatisfy(\.isEmpty) }
 
     /// Dateien, deren Inhalt mehrfach vorkommt, aus der ganzen Library.
     public func showDuplicates() {
@@ -170,13 +188,13 @@ public final class AppModel {
 
     /// Die Library nach Klangnähe zu `path`; Suche und Filter wirken weiter.
     public func showSimilar(_ path: String) {
-        (duplicatesOnly, favoritesOnly, folder, similarTo) = (false, false, nil, path)
+        (duplicatesOnly, similarTo) = (false, path)
         reload()
     }
 
     public func show(folder: String?, favorites: Bool) {
-        guard folder != self.folder || favorites != favoritesOnly || duplicatesOnly || similarTo != nil else { return }
-        (duplicatesOnly, similarTo) = (false, nil)
+        guard folder != self.folder || favorites != favoritesOnly || duplicatesOnly else { return }
+        duplicatesOnly = false
         self.folder = folder
         favoritesOnly = favorites
         reload()

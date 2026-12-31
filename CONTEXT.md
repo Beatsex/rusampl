@@ -31,3 +31,15 @@ _Avoid_: Gelöscht, verwaist
 **Kategorie**:
 Eine Gruppe innerhalb eines Kits (Kick, Snare, Hi-Hat, 808, Loop ...); wird im Export zum Unterordner.
 _Avoid_: Gruppe, Typ, Ordner
+
+**Ausschnitt**:
+Der zwischen Anfang und Ende markierte Teil eines Samples. In die DAW gezogen wird er als neue WAV-Datei; das Sample bleibt unverändert.
+_Avoid_: Region, Slice
+
+**Doppelte**:
+Samples, deren Dateien denselben Inhalt haben.
+_Avoid_: Duplikate, Kopien
+
+**Ähnliche**:
+Die Library nach Klangnähe zu einem Sample sortiert.
+_Avoid_: Empfehlungen

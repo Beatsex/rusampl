@@ -57,12 +57,13 @@ pub fn fit(track_bpm: Option<f64>, track_key: &str, bpm: Option<f64>, key: Optio
     Fit { speed, semitones }
 }
 
-/// Interleaved Stereo bei `rate`, nach `fit` gedehnt und verschoben.
+/// Interleaved Stereo bei `rate`, nach `fit` gedehnt und verschoben. Rechnet sekundenweise und
+/// liefert `None`, sobald `stop` wahr wird.
 // shortcut: rechnet die ganze Datei vor dem ersten Ton; bei spürbarer Wartezeit blockweise in die Engine.
-pub(crate) fn apply(stereo: Vec<f32>, rate: u32, fit: Fit) -> Vec<f32> {
+pub(crate) fn apply(stereo: Vec<f32>, rate: u32, fit: Fit, stop: &mut dyn FnMut() -> bool) -> Option<Vec<f32>> {
     let frames = stereo.len() / 2;
     if fit == Fit::NONE || frames == 0 {
-        return stereo;
+        return Some(stereo);
     }
     let mut stretch = ssstretch::Stretch::new();
     stretch.preset_default(2, rate as f32);
@@ -73,12 +74,24 @@ pub(crate) fn apply(stereo: Vec<f32>, rate: u32, fit: Fit) -> Vec<f32> {
     let skip = (in_latency as f64 / speed).round() as usize + out_latency;
     let want = (frames as f64 / speed).round() as usize;
     let padded = ((skip + want) as f64 * speed).ceil() as usize;
-    let input: Vec<Vec<f32>> = (0..2)
-        .map(|c| stereo.iter().skip(c).step_by(2).copied().chain(std::iter::repeat(0.0)).take(padded).collect())
-        .collect();
-    let mut output = vec![vec![0.0f32; skip + want]; 2];
-    stretch.process_vec(&input, padded as i32, &mut output, (skip + want) as i32);
-    (skip..skip + want).flat_map(|i| [output[0][i], output[1][i]]).collect()
+    let total = skip + want;
+    let mut out = Vec::with_capacity(want * 2);
+    let (mut fed, mut made) = (0, 0);
+    while made < total {
+        if stop() {
+            return None;
+        }
+        let take = (rate as usize).min(padded - fed);
+        // Aus der Gesamtlage gerechnet, damit sich Rundungen nicht aufaddieren.
+        let upto = if fed + take == padded { total } else { ((fed + take) as f64 / padded as f64 * total as f64) as usize };
+        let input: Vec<Vec<f32>> =
+            (0..2).map(|c| (fed..fed + take).map(|i| stereo.get(i * 2 + c).copied().unwrap_or(0.0)).collect()).collect();
+        let mut part = vec![vec![0.0f32; upto - made]; 2];
+        stretch.process_vec(&input, take as i32, &mut part, (upto - made) as i32);
+        out.extend((0..upto - made).filter(|i| made + i >= skip).flat_map(|i| [part[0][i], part[1][i]]));
+        (fed, made) = (fed + take, upto);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -121,14 +134,16 @@ mod tests {
             let mid = &left[left.len() / 4..left.len() * 3 / 4];
             mid.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count() as f32 * RATE as f32 / mid.len() as f32
         };
-        let fast = apply(tone.clone(), RATE, Fit { speed: 2.0, semitones: 0.0 });
+        let go = |fit| apply(tone.clone(), RATE, fit, &mut || false).unwrap();
+        let fast = go(Fit { speed: 2.0, semitones: 0.0 });
         assert_eq!(fast.len(), RATE as usize);
         assert!((hz(&fast) - 440.0).abs() < 8.0, "{}", hz(&fast));
-        let up = apply(tone.clone(), RATE, Fit { speed: 1.0, semitones: 12.0 });
+        let up = go(Fit { speed: 1.0, semitones: 12.0 });
         assert_eq!(up.len(), tone.len());
         assert!((hz(&up) - 880.0).abs() < 16.0, "{}", hz(&up));
         // Kein stiller Vorlauf: der Klang beginnt sofort.
         assert!(up[..RATE as usize / 25].iter().any(|s| s.abs() > 0.2));
-        assert_eq!(apply(tone.clone(), RATE, Fit::NONE), tone);
+        assert_eq!(go(Fit::NONE), tone);
+        assert!(apply(tone.clone(), RATE, Fit { speed: 2.0, semitones: 0.0 }, &mut || true).is_none());
     }
 }

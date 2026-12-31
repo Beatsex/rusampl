@@ -11,6 +11,8 @@ impl Root {
                 self.full_size = Some(window.viewport_size());
                 window.resize(size(px(460.), px(560.)));
                 self.settings.open = false;
+                // Sonst lösten Buchstaben unsichtbare Pads aus.
+                self.kits.open = false;
             }
         }
         set_topmost(window, self.full_size.is_some(), cx);

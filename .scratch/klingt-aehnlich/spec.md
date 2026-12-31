@@ -1,6 +1,6 @@
 # Klingt ähnlich
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Von der gewählten Datei aus zeigt die Liste die Library nach Klangnähe sortiert (Vorbild samplz, eigener Code).
 
